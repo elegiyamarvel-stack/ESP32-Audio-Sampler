@@ -1,0 +1,20 @@
+
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+
+#include "Sample.hpp"
+
+class SampleManager {
+public:
+    static constexpr size_t kPadCount = 16;
+
+    bool AssignSample(const Sample& sample);
+    const Sample* GetSample(uint8_t padId) const;
+
+private:
+    std::array<std::optional<Sample>, kPadCount> samples_{};
+};
