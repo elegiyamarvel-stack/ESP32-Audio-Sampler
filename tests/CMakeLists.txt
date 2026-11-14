@@ -43,3 +43,19 @@ add_test(
     NAME WavReaderTests
     COMMAND test_wav_reader
 )
+
+# AudioEngine tests
+add_executable(test_audio_engine
+    AudioEngine_test.cpp
+    ../main/AudioEngine.cpp
+    ../main/WavReader.cpp
+)
+
+target_include_directories(test_audio_engine PRIVATE
+    ../main
+)
+
+add_test(
+    NAME AudioEngineTests
+    COMMAND test_audio_engine
+)
