@@ -1,29 +1,30 @@
-
 #include "InputManager.hpp"
-#include "esp_log.h"
-
-static const char* TAG = "InputManager";
 
 InputManager::InputManager(
-    const SampleManager& samples,
-    AudioEngine& audio
+    SampleManager& samples,
+    PadCallback callback,
+    void* context
 )
-    : samples_(samples), audio_(audio)
+    : samples_(samples),
+      callback_(callback),
+      context_(context)
 {
 }
 
-bool InputManager::HandlePadPress(uint8_t padId)
+void InputManager::HandlePadPress(uint8_t pad)
 {
-    const Sample* sample = samples_.GetSample(padId);
 
-    if (!sample) {
-        ESP_LOGW(TAG, "No sample for pad %u",
-                 static_cast<unsigned>(padId));
-        return false;
+    if (pad < 1 || pad > 16) {
+        return;
     }
 
-    ESP_LOGI(TAG, "Pad %u pressed",
-             static_cast<unsigned>(padId));
+    const Sample* sample = samples_.GetSample(pad);
 
-    return audio_.Play(*sample);
+    if (sample == nullptr) {
+        return;
+    }
+
+    if (callback_ != nullptr) {
+        callback_(pad, context_);
+    }
 }

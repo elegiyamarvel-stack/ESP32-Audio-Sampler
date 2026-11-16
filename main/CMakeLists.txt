@@ -1,3 +1,4 @@
+
 idf_component_register(
     SRCS
         "main.cpp"
@@ -7,13 +8,18 @@ idf_component_register(
         "InputManager.cpp"
         "MCP23017.cpp"
         "SdCardManager.cpp"
+        "ES8388Codec.cpp"
+        "Esp32I2SAudioOutput.cpp"
 
     INCLUDE_DIRS
         "."
 
     PRIV_REQUIRES
         log
+        freertos
+        esp_driver_gpio
         esp_driver_i2c
+        esp_driver_i2s
         esp_driver_sdmmc
         esp_rom
         fatfs

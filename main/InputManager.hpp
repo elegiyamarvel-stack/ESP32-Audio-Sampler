@@ -4,16 +4,27 @@
 #include <cstdint>
 
 #include "SampleManager.hpp"
-#include "AudioEngine.hpp"
 
 class InputManager {
 public:
-    InputManager(const SampleManager& samples,
-                 AudioEngine& audio);
+    using PadCallback = void (*)(
+        uint8_t pad,
+        void* context
+    );
 
-    bool HandlePadPress(uint8_t padId);
+    InputManager(
+        SampleManager& samples,
+        PadCallback callback,
+        void* context
+    );
+
+    void HandlePadPress(uint8_t pad);
 
 private:
-    const SampleManager& samples_;
-    AudioEngine& audio_;
+
+    SampleManager& samples_;
+    
+    PadCallback callback_;
+    
+    void* context_;
 };
