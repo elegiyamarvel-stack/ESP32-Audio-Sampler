@@ -6,6 +6,8 @@ project(AudioSamplerTests LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+find_package(Threads REQUIRED)
+
 enable_testing()
 
 # Keep assert enabled in Release builds
@@ -58,4 +60,44 @@ target_include_directories(test_audio_engine PRIVATE
 add_test(
     NAME AudioEngineTests
     COMMAND test_audio_engine
+)
+
+
+
+# Windows sampler with pitch shifting and DSP
+add_executable(sampler_demo
+    SamplerDemo.cpp
+    PitchAudioOutput.cpp
+    WindowsAudioOutput.cpp
+    ../main/SampleManager.cpp
+    ../main/WavReader.cpp
+    ../main/AudioEngine.cpp
+    ../main/DspAudioOutput.cpp
+)
+
+target_include_directories(sampler_demo PRIVATE
+    ../main
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_link_libraries(sampler_demo PRIVATE
+    winmm
+    SoundTouch
+    Threads::Threads
+)
+
+
+# Digital signal processing tests
+add_executable(test_dsp
+    DspAudioOutput_test.cpp
+    ../main/DspAudioOutput.cpp
+)
+
+target_include_directories(test_dsp PRIVATE
+    ../main
+)
+
+add_test(
+    NAME DspAudioOutputTests
+    COMMAND test_dsp
 )

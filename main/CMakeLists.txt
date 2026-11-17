@@ -10,6 +10,8 @@ idf_component_register(
         "SdCardManager.cpp"
         "ES8388Codec.cpp"
         "Esp32I2SAudioOutput.cpp"
+        "DspAudioOutput.cpp"
+        "DisplayManager.cpp"
 
     INCLUDE_DIRS
         "."
