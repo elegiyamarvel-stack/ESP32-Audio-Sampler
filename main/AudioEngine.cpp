@@ -1,112 +1,249 @@
 #include "AudioEngine.hpp"
 
 #include <algorithm>
-#include <array>
 #include <climits>
-#include <cstdint>
-#include <cstdio>
-
-namespace {
-    constexpr size_t kBufferSize = 2048;
-}
 
 AudioEngine::AudioEngine(IAudioOutput& output)
     : output_(output)
 {
 }
 
-bool AudioEngine::Play(const Sample& sample)
+AudioEngine::~AudioEngine()
 {
+    StopInternal(true);
+}
 
+void AudioEngine::CloseFile()
+{
+    if (file_ != nullptr) {
+        fclose(file_);
+        file_ = nullptr;
+    }
+}
+
+void AudioEngine::StopInternal(bool resetPosition)
+{
+    if (state_ == PlaybackState::Playing) {
+        output_.Stop();
+    }
+
+    CloseFile();
+    state_ = PlaybackState::Stopped;
+
+    if (resetPosition) {
+        positionBytes_ = 0;
+    }
+}
+
+PlaybackStepResult AudioEngine::FailPlayback()
+{
+    StopInternal(true);
+    return PlaybackStepResult::Error;
+}
+
+bool AudioEngine::Start(const Sample& sample)
+{
+    StopInternal(true);
     stopRequested_.store(false);
 
-    WavInfo info{};
+    selectedSample_ = sample;
+    hasSelectedSample_ = true;
+    info_ = {};
 
-    if (!wavReader_.ReadHeader(sample.path, info)) {
+    if (!wavReader_.ReadHeader(sample.path, info_)) {
         return false;
     }
 
-    if (info.dataOffset > LONG_MAX) {
+    if (info_.dataOffset > LONG_MAX) {
         return false;
     }
 
-    FILE* file = fopen(sample.path.c_str(), "rb");
+    file_ = fopen(sample.path.c_str(), "rb");
 
-    if (file == nullptr) {
+    if (file_ == nullptr) {
         return false;
     }
 
     if (fseek(
-            file,
-            static_cast<long>(info.dataOffset),
+            file_,
+            static_cast<long>(info_.dataOffset),
             SEEK_SET) != 0) {
-
-        fclose(file);
+        CloseFile();
         return false;
     }
 
-    if (!output_.Configure(info)) {
-        fclose(file);
+    if (!output_.Configure(info_)) {
+        CloseFile();
         return false;
     }
 
-    std::array<uint8_t, kBufferSize> buffer{};
-
-    uint32_t remaining = info.dataSize;
-    bool success = true;
-
-    while (remaining > 0) {
-
-       
-        if (stopRequested_.load()) {
-            success = false;
-            break;
-        }
-
-        
-        const size_t requested = std::min(
-            buffer.size(),
-            static_cast<size_t>(remaining)
-        );
-
-        
-        const size_t bytesRead = fread(
-            buffer.data(),
-            1,
-            requested,
-            file
-        );
-
-        
-        if (bytesRead != requested) {
-            success = false;
-            break;
-        }
-
-        
-        if (!output_.Write(buffer.data(), bytesRead)) {
-            success = false;
-            break;
-        }
-
-        
-        remaining -= static_cast<uint32_t>(bytesRead);
-    }
-
-   
-    output_.Stop();
-
-    
-    fclose(file);
-
-    
-    return success &&
-           remaining == 0 &&
-           !stopRequested_.load();
+    positionBytes_ = 0;
+    state_ = PlaybackState::Playing;
+    return true;
 }
 
+PlaybackStepResult AudioEngine::ProcessBlock()
+{
+    if (stopRequested_.exchange(false)) {
+        StopInternal(true);
+        return PlaybackStepResult::Stopped;
+    }
+
+    if (state_ != PlaybackState::Playing) {
+        return PlaybackStepResult::Idle;
+    }
+
+    if (file_ == nullptr ||
+        positionBytes_ > info_.dataSize) {
+        return FailPlayback();
+    }
+
+    const uint32_t remaining =
+        info_.dataSize - positionBytes_;
+
+    if (remaining == 0) {
+        StopInternal(false);
+        return PlaybackStepResult::Finished;
+    }
+
+    const size_t requested = std::min(
+        buffer_.size(),
+        static_cast<size_t>(remaining)
+    );
+
+    const size_t bytesRead = fread(
+        buffer_.data(), 1, requested, file_);
+
+    if (bytesRead != requested) {
+        return FailPlayback();
+    }
+
+    if (!output_.Write(buffer_.data(), bytesRead)) {
+        return FailPlayback();
+    }
+
+    positionBytes_ += static_cast<uint32_t>(bytesRead);
+
+    if (positionBytes_ == info_.dataSize) {
+        output_.Finish();
+        CloseFile();
+        state_ = PlaybackState::Stopped;
+        return PlaybackStepResult::Finished;
+    }
+
+    return PlaybackStepResult::Playing;
+}
+
+bool AudioEngine::Pause()
+{
+    if (state_ != PlaybackState::Playing) {
+        return false;
+    }
+
+    output_.Stop();
+    state_ = PlaybackState::Paused;
+    return true;
+}
+
+bool AudioEngine::Resume()
+{
+    if (state_ != PlaybackState::Paused ||
+        file_ == nullptr) {
+        return false;
+    }
+
+    if (!output_.Configure(info_)) {
+        StopInternal(true);
+        return false;
+    }
+
+    state_ = PlaybackState::Playing;
+    return true;
+}
 
 void AudioEngine::Stop()
 {
+    stopRequested_.store(false);
+    StopInternal(true);
+}
+
+void AudioEngine::RequestStop()
+{
     stopRequested_.store(true);
+}
+
+bool AudioEngine::Restart()
+{
+    if (!hasSelectedSample_) {
+        return false;
+    }
+
+    return Start(selectedSample_);
+}
+
+bool AudioEngine::Play(const Sample& sample)
+{
+    if (!Start(sample)) {
+        return false;
+    }
+
+    while (state_ == PlaybackState::Playing) {
+        const PlaybackStepResult result = ProcessBlock();
+
+        if (result == PlaybackStepResult::Error ||
+            result == PlaybackStepResult::Stopped) {
+            return false;
+        }
+    }
+
+    return positionBytes_ == info_.dataSize;
+}
+
+PlaybackState AudioEngine::GetState() const
+{
+    return state_;
+}
+
+bool AudioEngine::HasSelectedSample() const
+{
+    return hasSelectedSample_;
+}
+
+uint32_t AudioEngine::GetPositionBytes() const
+{
+    return positionBytes_;
+}
+
+uint32_t AudioEngine::GetDurationBytes() const
+{
+    return info_.dataSize;
+}
+
+uint32_t AudioEngine::BytesToMs(uint32_t bytes) const
+{
+    const uint32_t bytesPerFrame =
+        static_cast<uint32_t>(info_.channels) *
+        (static_cast<uint32_t>(info_.bitsPerSample) / 8U);
+
+    if (bytesPerFrame == 0 || info_.sampleRate == 0) {
+        return 0;
+    }
+
+    const uint64_t bytesPerSecond =
+        static_cast<uint64_t>(info_.sampleRate) *
+        bytesPerFrame;
+
+    return static_cast<uint32_t>(
+        static_cast<uint64_t>(bytes) * 1000U /
+        bytesPerSecond);
+}
+
+uint32_t AudioEngine::GetPositionMs() const
+{
+    return BytesToMs(positionBytes_);
+}
+
+uint32_t AudioEngine::GetDurationMs() const
+{
+    return BytesToMs(info_.dataSize);
 }

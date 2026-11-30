@@ -105,6 +105,12 @@ bool DspAudioOutput::Write(
     return output_.Write(buffer_.data(), buffer_.size());
 }
 
+void DspAudioOutput::Finish()
+{
+    output_.Finish();
+    configured_ = false;
+}
+
 void DspAudioOutput::Stop()
 {
     output_.Stop();

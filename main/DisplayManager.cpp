@@ -59,6 +59,8 @@ const uint8_t* Glyph(char ch)
         {0x00,0x36,0x36,0x00,0x00};
     static const uint8_t percent[5] =
         {0x63,0x13,0x08,0x64,0x63};
+    static const uint8_t slash[5] =
+        {0x20,0x10,0x08,0x04,0x02};
 
     if (ch >= '0' && ch <= '9') {
         return font[ch - '0'];
@@ -74,6 +76,7 @@ const uint8_t* Glyph(char ch)
     if (ch == '-') return dash;
     if (ch == ':') return colon;
     if (ch == '%') return percent;
+    if (ch == '/') return slash;
 
     return blank;
 }
@@ -81,17 +84,38 @@ const uint8_t* Glyph(char ch)
 }
 
 DisplayManager::DisplayManager(
-    i2c_master_bus_handle_t bus)
-    : bus_(bus)
+    i2c_master_bus_handle_t bus,
+    SemaphoreHandle_t i2cMutex)
+    : bus_(bus),
+      i2cMutex_(i2cMutex)
 {
+}
+
+esp_err_t DisplayManager::Transmit(
+    const uint8_t* data,
+    size_t size)
+{
+    if (!device_ || !i2cMutex_) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (xSemaphoreTake(
+            i2cMutex_, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    const esp_err_t err = i2c_master_transmit(
+        device_, data, size, 100);
+
+    xSemaphoreGive(i2cMutex_);
+    return err;
 }
 
 esp_err_t DisplayManager::SendCommand(uint8_t command)
 {
     const uint8_t data[] = {0x00, command};
 
-    return i2c_master_transmit(
-        device_, data, sizeof(data), 100);
+    return Transmit(data, sizeof(data));
 }
 
 esp_err_t DisplayManager::Init(uint8_t address)
@@ -148,6 +172,8 @@ esp_err_t DisplayManager::Init(uint8_t address)
     err = SendBuffer();
 
     if (err != ESP_OK) {
+        i2c_master_bus_rm_device(device_);
+        device_ = nullptr;
         ready_ = false;
     }
 
@@ -188,8 +214,8 @@ esp_err_t DisplayManager::SendBuffer()
         0x22, 0x00, 0x07
     };
 
-    esp_err_t err = i2c_master_transmit(
-        device_, addressing, sizeof(addressing), 100);
+    esp_err_t err =
+        Transmit(addressing, sizeof(addressing));
 
     if (err != ESP_OK) return err;
 
@@ -203,8 +229,7 @@ esp_err_t DisplayManager::SendBuffer()
             16
         );
 
-        err = i2c_master_transmit(
-            device_, packet, sizeof(packet), 100);
+        err = Transmit(packet, sizeof(packet));
 
         if (err != ESP_OK) return err;
     }

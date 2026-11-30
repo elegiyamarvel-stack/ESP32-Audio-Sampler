@@ -17,5 +17,11 @@ public:
         size_t size
     ) = 0;
 
+    // Complete queued playback before stopping. Outputs
+    // without asynchronous buffering can use Stop directly.
+    virtual void Finish() {
+        Stop();
+    }
+
     virtual void Stop() = 0;
 };

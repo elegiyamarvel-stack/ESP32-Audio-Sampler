@@ -2,14 +2,19 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "esp_err.h"
 #include "driver/i2c_master.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 class DisplayManager {
 public:
-    explicit DisplayManager(i2c_master_bus_handle_t bus);
+    DisplayManager(
+        i2c_master_bus_handle_t bus,
+        SemaphoreHandle_t i2cMutex);
 
     esp_err_t Init(uint8_t address = 0x3C);
 
@@ -23,6 +28,9 @@ public:
     bool IsReady() const;
 
 private:
+    esp_err_t Transmit(
+        const uint8_t* data,
+        size_t size);
     esp_err_t SendCommand(uint8_t command);
     esp_err_t SendBuffer();
 
@@ -35,6 +43,7 @@ private:
 
     i2c_master_bus_handle_t bus_;
     i2c_master_dev_handle_t device_ = nullptr;
+    SemaphoreHandle_t i2cMutex_ = nullptr;
 
     std::array<uint8_t, 1024> framebuffer_{};
     bool ready_ = false;

@@ -17,12 +17,13 @@ public:
 
     bool Configure(const WavInfo& info) override;
     bool Write(const uint8_t* data, size_t size) override;
+    void Finish() override;
     void Stop() override;
 
 private:
     IAudioOutput& output_;
 
-    float gain_ = 0.8f;
+    float gain_ = 1.0f;
     bool filterEnabled_ = false;
 
     float alpha_ = 0.0f;

@@ -23,6 +23,7 @@ public:
         size_t size
     ) override;
 
+    void Finish() override;
     void Stop() override;
 
 private:
@@ -31,5 +32,6 @@ private:
     i2s_chan_handle_t tx_ = nullptr;
 
     uint32_t sampleRate_ = 44100;
+    size_t dmaBufferSize_ = 0;
     bool enabled_ = false;
 };

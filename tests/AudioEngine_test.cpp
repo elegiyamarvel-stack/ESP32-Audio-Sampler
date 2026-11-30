@@ -14,6 +14,8 @@ public:
     std::vector<uint8_t> received;
 
     int writeCalls = 0;
+    int configureCalls = 0;
+    int stopCalls = 0;
     bool configured = false;
     bool stopped = false;
     bool failWrite = false;
@@ -22,6 +24,7 @@ public:
     {
         format = info;
         configured = true;
+        ++configureCalls;
         return true;
     }
 
@@ -45,6 +48,7 @@ public:
     void Stop() override
     {
         stopped = true;
+        ++stopCalls;
     }
 };
 
@@ -64,15 +68,17 @@ static void Write32(std::ofstream& out, uint32_t n)
     }
 }
 
-static void CreateWav(const char* path)
+static void CreateWav(
+    const char* path,
+    uint32_t declaredDataSize = 4100,
+    uint32_t actualDataSize = 4100,
+    uint8_t seed = 0)
 {
     std::ofstream out(path, std::ios::binary);
     assert(out.is_open());
 
-    constexpr uint32_t dataSize = 4100;
-
     out.write("RIFF", 4);
-    Write32(out, 36 + dataSize);
+    Write32(out, 36 + declaredDataSize);
     out.write("WAVE", 4);
 
     out.write("fmt ", 4);
@@ -85,10 +91,10 @@ static void CreateWav(const char* path)
     Write16(out, 16);
 
     out.write("data", 4);
-    Write32(out, dataSize);
+    Write32(out, declaredDataSize);
 
-    for (uint32_t i = 0; i < dataSize; ++i) {
-        out.put(static_cast<char>(i & 0xFF));
+    for (uint32_t i = 0; i < actualDataSize; ++i) {
+        out.put(static_cast<char>((i + seed) & 0xFF));
     }
 
     out.close();
@@ -151,11 +157,248 @@ static void TestOutputFailure()
     std::remove(path);
 }
 
+static void ProcessToEnd(AudioEngine& engine)
+{
+    while (engine.GetState() == PlaybackState::Playing) {
+        const auto result = engine.ProcessBlock();
+        assert(result != PlaybackStepResult::Error);
+    }
+}
+
+static void TestPauseResume()
+{
+    const char* path = "audio_engine_pause.wav";
+    CreateWav(path);
+
+    TestAudioOutput output;
+    AudioEngine engine(output);
+    Sample sample{1, "Kick", path};
+
+    assert(engine.Start(sample));
+    assert(engine.GetState() == PlaybackState::Playing);
+    assert(engine.ProcessBlock() ==
+           PlaybackStepResult::Playing);
+    assert(engine.GetPositionBytes() == 2048);
+
+    assert(engine.Pause());
+    assert(engine.GetState() == PlaybackState::Paused);
+    assert(engine.GetPositionBytes() == 2048);
+    assert(engine.ProcessBlock() ==
+           PlaybackStepResult::Idle);
+
+    assert(engine.Resume());
+    assert(output.configureCalls == 2);
+    ProcessToEnd(engine);
+
+    assert(engine.GetState() == PlaybackState::Stopped);
+    assert(engine.GetPositionBytes() == 4100);
+    assert(output.received.size() == 4100);
+
+    std::remove(path);
+}
+
+static void TestStopFromPlaying()
+{
+    const char* path = "audio_engine_stop.wav";
+    CreateWav(path);
+
+    TestAudioOutput output;
+    AudioEngine engine(output);
+    Sample sample{1, "Kick", path};
+
+    assert(engine.Start(sample));
+    engine.ProcessBlock();
+    engine.Stop();
+
+    assert(engine.GetState() == PlaybackState::Stopped);
+    assert(engine.GetPositionBytes() == 0);
+    assert(engine.ProcessBlock() ==
+           PlaybackStepResult::Idle);
+
+    std::remove(path);
+}
+
+static void TestStopFromPaused()
+{
+    const char* path = "audio_engine_stop_paused.wav";
+    CreateWav(path);
+
+    TestAudioOutput output;
+    AudioEngine engine(output);
+    Sample sample{1, "Kick", path};
+
+    assert(engine.Start(sample));
+    engine.ProcessBlock();
+    assert(engine.Pause());
+    engine.Stop();
+
+    assert(engine.GetState() == PlaybackState::Stopped);
+    assert(engine.GetPositionBytes() == 0);
+
+    std::remove(path);
+}
+
+static void TestRestartFromEveryState()
+{
+    const char* path = "audio_engine_restart.wav";
+    CreateWav(path);
+
+    TestAudioOutput output;
+    AudioEngine engine(output);
+    Sample sample{1, "Kick", path};
+
+    assert(engine.Start(sample));
+    engine.ProcessBlock();
+    assert(engine.Restart());
+    assert(engine.GetPositionBytes() == 0);
+    assert(engine.GetState() == PlaybackState::Playing);
+
+    engine.ProcessBlock();
+    assert(engine.Pause());
+    assert(engine.Restart());
+    assert(engine.GetPositionBytes() == 0);
+    assert(engine.GetState() == PlaybackState::Playing);
+
+    engine.Stop();
+    assert(engine.Restart());
+    assert(engine.GetPositionBytes() == 0);
+    assert(engine.GetState() == PlaybackState::Playing);
+
+    engine.Stop();
+    std::remove(path);
+}
+
+static void TestSelectAndRepeat()
+{
+    const char* firstPath = "audio_engine_first.wav";
+    const char* secondPath = "audio_engine_second.wav";
+    CreateWav(firstPath, 4100, 4100, 0);
+    CreateWav(secondPath, 4100, 4100, 17);
+
+    TestAudioOutput output;
+    AudioEngine engine(output);
+    Sample first{1, "First", firstPath};
+    Sample second{2, "Second", secondPath};
+
+    assert(engine.Start(first));
+    engine.ProcessBlock();
+    assert(engine.Start(second));
+    assert(engine.GetPositionBytes() == 0);
+    assert(engine.GetState() == PlaybackState::Playing);
+
+    engine.ProcessBlock();
+    assert(engine.Start(second));
+    assert(engine.GetPositionBytes() == 0);
+
+    engine.Stop();
+    std::remove(firstPath);
+    std::remove(secondPath);
+}
+
+static void TestNaturalCompletion()
+{
+    const char* path = "audio_engine_complete.wav";
+    CreateWav(path);
+
+    TestAudioOutput output;
+    AudioEngine engine(output);
+    Sample sample{1, "Kick", path};
+
+    assert(engine.Start(sample));
+    ProcessToEnd(engine);
+
+    assert(engine.GetState() == PlaybackState::Stopped);
+    assert(engine.GetPositionBytes() ==
+           engine.GetDurationBytes());
+    assert(output.stopCalls == 1);
+
+    std::remove(path);
+}
+
+static void TestReadFailure()
+{
+    const char* path = "audio_engine_truncated.wav";
+    CreateWav(path, 4100, 2048);
+
+    TestAudioOutput output;
+    AudioEngine engine(output);
+    Sample sample{1, "Broken", path};
+
+    assert(engine.Start(sample));
+    assert(engine.ProcessBlock() ==
+           PlaybackStepResult::Playing);
+    assert(engine.ProcessBlock() ==
+           PlaybackStepResult::Error);
+    assert(engine.GetState() == PlaybackState::Stopped);
+
+    std::remove(path);
+}
+
+static void TestRapidCommandsAndNoRestartAfterStop()
+{
+    const char* path = "audio_engine_rapid.wav";
+    CreateWav(path);
+
+    TestAudioOutput output;
+    AudioEngine engine(output);
+    Sample sample{1, "Kick", path};
+
+    assert(!engine.Restart());
+    assert(!engine.Pause());
+    assert(engine.Start(sample));
+    assert(engine.Pause());
+    assert(engine.Resume());
+    assert(engine.Restart());
+    engine.Stop();
+
+    const int writesAfterStop = output.writeCalls;
+
+    for (int i = 0; i < 4; ++i) {
+        assert(engine.ProcessBlock() ==
+               PlaybackStepResult::Idle);
+    }
+
+    assert(engine.GetState() == PlaybackState::Stopped);
+    assert(output.writeCalls == writesAfterStop);
+
+    std::remove(path);
+}
+
+static void TestRequestedStop()
+{
+    const char* path = "audio_engine_requested_stop.wav";
+    CreateWav(path);
+
+    TestAudioOutput output;
+    AudioEngine engine(output);
+    Sample sample{1, "Kick", path};
+
+    assert(engine.Start(sample));
+    engine.ProcessBlock();
+    engine.RequestStop();
+
+    assert(engine.ProcessBlock() ==
+           PlaybackStepResult::Stopped);
+    assert(engine.GetState() == PlaybackState::Stopped);
+    assert(engine.GetPositionBytes() == 0);
+
+    std::remove(path);
+}
+
 int main()
 {
     TestPlayback();
     TestMissingFile();
     TestOutputFailure();
+    TestPauseResume();
+    TestStopFromPlaying();
+    TestStopFromPaused();
+    TestRestartFromEveryState();
+    TestSelectAndRepeat();
+    TestNaturalCompletion();
+    TestReadFailure();
+    TestRapidCommandsAndNoRestartAfterStop();
+    TestRequestedStop();
 
     std::cout
         << "AudioEngine: all tests passed!\n";

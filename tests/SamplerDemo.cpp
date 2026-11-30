@@ -100,8 +100,7 @@ int main()
         << "ESP32 AUDIO SAMPLER - WINDOWS DEMO\n"
         << "Enter microSD path (example D:/): ";
 
-    std::string root;
-    std::getline(std::cin, root);
+    std::string root = "C:/Projects/audio_sampler/samples";
 
     if (root.empty() ||
         !fs::exists(fs::path(root)) ||
@@ -133,7 +132,7 @@ int main()
     // Stop existing audio and wait for the worker.
     auto StopCurrent = [&]() {
         if (playbackThread.joinable()) {
-            engine.Stop();
+            engine.RequestStop();
             windowsOutput.CancelPlayback();
             playbackThread.join();
         }
