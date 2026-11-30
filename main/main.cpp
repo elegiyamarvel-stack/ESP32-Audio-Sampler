@@ -24,6 +24,8 @@
 #include "DisplayManager.hpp"
 #include "RotaryEncoder.hpp"
 #include "VolumeControl.hpp"
+#include "PitchControl.hpp"
+#include "PlaybackRateAudioOutput.hpp"
 
 static const char* TAG = "AudioSampler";
 
@@ -38,13 +40,21 @@ constexpr uint8_t GPIOA  = 0x12;
 constexpr uint8_t GPIOB  = 0x13;
 constexpr uint8_t OLATA  = 0x14;
 
-constexpr uint8_t ENCODER_CLK_MASK = 1U << 5U;
-constexpr uint8_t ENCODER_DT_MASK  = 1U << 6U;
-constexpr uint8_t ENCODER_SW_MASK  = 1U << 7U;
-constexpr uint8_t ENCODER_MASK =
-    ENCODER_CLK_MASK |
-    ENCODER_DT_MASK |
-    ENCODER_SW_MASK;
+constexpr uint8_t VOLUME_CLK_MASK = 1U << 5U;
+constexpr uint8_t VOLUME_DT_MASK  = 1U << 6U;
+constexpr uint8_t VOLUME_SW_MASK  = 1U << 7U;
+constexpr uint8_t VOLUME_ENCODER_MASK =
+    VOLUME_CLK_MASK |
+    VOLUME_DT_MASK |
+    VOLUME_SW_MASK;
+
+constexpr uint8_t PITCH_CLK_MASK = 1U << 4U;
+constexpr uint8_t PITCH_DT_MASK  = 1U << 5U;
+constexpr uint8_t PITCH_SW_MASK  = 1U << 6U;
+constexpr uint8_t PITCH_ENCODER_MASK =
+    PITCH_CLK_MASK |
+    PITCH_DT_MASK |
+    PITCH_SW_MASK;
 
 enum class AudioCommandType : uint8_t {
     SelectSample,
@@ -53,7 +63,10 @@ enum class AudioCommandType : uint8_t {
     Restart,
     VolumeUp,
     VolumeDown,
-    ToggleMute
+    ToggleMute,
+    PitchUp,
+    PitchDown,
+    ResetPitch
 };
 
 struct AudioCommand {
@@ -69,6 +82,7 @@ struct DisplaySnapshot {
     uint32_t durationMs;
     uint8_t volumePercent;
     bool muted;
+    int8_t pitchSemitones;
 };
 
 struct DisplayTaskContext {
@@ -93,7 +107,8 @@ static float GainForPad(uint8_t padId)
 static void PublishDisplaySnapshot(
     const AudioEngine& engine,
     const Sample* selectedSample,
-    const VolumeControl& volume)
+    const VolumeControl& volume,
+    const PitchControl& pitch)
 {
     if (g_displayQueue == nullptr) {
         return;
@@ -105,6 +120,7 @@ static void PublishDisplaySnapshot(
     snapshot.durationMs = engine.GetDurationMs();
     snapshot.volumePercent = volume.GetPercent();
     snapshot.muted = volume.IsMuted();
+    snapshot.pitchSemitones = pitch.GetSemitones();
 
     if (selectedSample != nullptr) {
         snapshot.padId = selectedSample->padId;
@@ -135,7 +151,8 @@ static void DisplayTask(void* argument)
 
         char sampleLine[22] = "PAD --";
         char positionLine[22] = "00:00 / 00:00";
-        char volumeLine[22] = "VOLUME 95%";
+        char volumeLine[22] = "VOL 95%";
+        char pitchLine[22] = "PITCH 0 ST";
         const char* stateText = "STOPPED";
 
         if (snapshot.padId != 0) {
@@ -185,16 +202,30 @@ static void DisplayTask(void* argument)
             std::snprintf(
                 volumeLine,
                 sizeof(volumeLine),
-                "MUTED SAVED %u%%",
+                "VOL MUTE %u%%",
                 static_cast<unsigned>(
                     snapshot.volumePercent));
         } else {
             std::snprintf(
                 volumeLine,
                 sizeof(volumeLine),
-                "VOLUME %u%%",
+                "VOL %u%%",
                 static_cast<unsigned>(
                     snapshot.volumePercent));
+        }
+
+        if (snapshot.pitchSemitones == 0) {
+            std::snprintf(
+                pitchLine,
+                sizeof(pitchLine),
+                "PITCH 0 ST");
+        } else {
+            std::snprintf(
+                pitchLine,
+                sizeof(pitchLine),
+                "PITCH %+03d ST",
+                static_cast<int>(
+                    snapshot.pitchSemitones));
         }
 
         const esp_err_t err = context->display->Show(
@@ -202,7 +233,8 @@ static void DisplayTask(void* argument)
             sampleLine,
             stateText,
             positionLine,
-            volumeLine);
+            volumeLine,
+            pitchLine);
 
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "OLED updates disabled");
@@ -300,8 +332,16 @@ static esp_err_t InitMatrix(
     err = WriteReg(dev, IODIRB, 0xFF);
     if (err != ESP_OK) return err;
 
-    // Pull-ups on PB0-PB3.
-    err = WriteReg(dev, GPPUB, 0x0F);
+    // Preserve unrelated Port B pull-ups. PB0-PB3 belong to the
+    // matrix; PB4-PB6 belong to the pitch encoder.
+    uint8_t pullupsB = 0;
+    err = ReadReg(dev, GPPUB, pullupsB);
+    if (err != ESP_OK) return err;
+
+    pullupsB = static_cast<uint8_t>(
+        pullupsB | 0x0FU | PITCH_ENCODER_MASK);
+
+    err = WriteReg(dev, GPPUB, pullupsB);
     if (err != ESP_OK) return err;
 
     // Preserve unrelated GPA pull-ups and enable them only for
@@ -311,7 +351,7 @@ static esp_err_t InitMatrix(
     if (err != ESP_OK) return err;
 
     pullupsA = static_cast<uint8_t>(
-        pullupsA | ENCODER_MASK);
+        pullupsA | VOLUME_ENCODER_MASK);
 
     return WriteReg(dev, GPPUA, pullupsA);
 }
@@ -399,9 +439,13 @@ static void MatrixTask(void* argument)
     }
 
     ESP_LOGI(TAG, "MATRIX READY");
-    ESP_LOGI(TAG, "ENCODER READY: GPA5/GPA6/GPA7");
+    ESP_LOGI(TAG,
+             "VOLUME ENCODER READY: GPA5/GPA6/GPA7");
+    ESP_LOGI(TAG,
+             "PITCH ENCODER READY: GPB4/GPB5/GPB6");
 
-    RotaryEncoder encoder;
+    RotaryEncoder volumeEncoder;
+    RotaryEncoder pitchEncoder;
     bool pressedLatched[16] = {};
     bool releasePending[16] = {};
     TickType_t releaseStarted[16] = {};
@@ -411,7 +455,8 @@ static void MatrixTask(void* argument)
 
     while (true) {
         uint16_t pressed = 0;
-        uint8_t encoderPins = ENCODER_MASK;
+        uint8_t volumePins = VOLUME_ENCODER_MASK;
+        uint8_t pitchPins = PITCH_ENCODER_MASK;
 
         if (xSemaphoreTake(
                 g_i2cMutex, portMAX_DELAY) != pdTRUE) {
@@ -423,7 +468,11 @@ static void MatrixTask(void* argument)
         err = ScanMatrix(dev, pressed);
 
         if (err == ESP_OK) {
-            err = ReadReg(dev, GPIOA, encoderPins);
+            err = ReadReg(dev, GPIOA, volumePins);
+        }
+
+        if (err == ESP_OK) {
+            err = ReadReg(dev, GPIOB, pitchPins);
         }
 
         xSemaphoreGive(g_i2cMutex);
@@ -436,25 +485,46 @@ static void MatrixTask(void* argument)
         }
 
         TickType_t now = xTaskGetTickCount();
-        const RotaryEncoderUpdate encoderUpdate =
-            encoder.Update(
-                (encoderPins & ENCODER_CLK_MASK) != 0,
-                (encoderPins & ENCODER_DT_MASK) != 0,
-                (encoderPins & ENCODER_SW_MASK) == 0,
-                static_cast<uint32_t>(
-                    now * portTICK_PERIOD_MS));
+        const uint32_t nowMs = static_cast<uint32_t>(
+            now * portTICK_PERIOD_MS);
+        const RotaryEncoderUpdate volumeUpdate =
+            volumeEncoder.Update(
+                (volumePins & VOLUME_CLK_MASK) != 0,
+                (volumePins & VOLUME_DT_MASK) != 0,
+                (volumePins & VOLUME_SW_MASK) == 0,
+                nowMs);
+        const RotaryEncoderUpdate pitchUpdate =
+            pitchEncoder.Update(
+                (pitchPins & PITCH_CLK_MASK) != 0,
+                (pitchPins & PITCH_DT_MASK) != 0,
+                (pitchPins & PITCH_SW_MASK) == 0,
+                nowMs);
 
-        if (encoderUpdate.steps > 0) {
+        if (volumeUpdate.steps > 0) {
             ESP_LOGI(TAG, "ENCODER: clockwise");
             SendAudioCommand(AudioCommandType::VolumeUp);
-        } else if (encoderUpdate.steps < 0) {
+        } else if (volumeUpdate.steps < 0) {
             ESP_LOGI(TAG, "ENCODER: counterclockwise");
             SendAudioCommand(AudioCommandType::VolumeDown);
         }
 
-        if (encoderUpdate.buttonPressed) {
+        if (volumeUpdate.buttonPressed) {
             ESP_LOGI(TAG, "ENCODER: button pressed");
             SendAudioCommand(AudioCommandType::ToggleMute);
+        }
+
+        if (pitchUpdate.steps > 0) {
+            ESP_LOGI(TAG, "PITCH ENCODER: clockwise");
+            SendAudioCommand(AudioCommandType::PitchUp);
+        } else if (pitchUpdate.steps < 0) {
+            ESP_LOGI(
+                TAG, "PITCH ENCODER: counterclockwise");
+            SendAudioCommand(AudioCommandType::PitchDown);
+        }
+
+        if (pitchUpdate.buttonPressed) {
+            ESP_LOGI(TAG, "PITCH ENCODER: button pressed");
+            SendAudioCommand(AudioCommandType::ResetPitch);
         }
 
         for (int i = 0; i < 16; ++i) {
@@ -599,6 +669,7 @@ static void AudioTask(void* argument)
     }
 
     VolumeControl volume(codec.GetVolume());
+    PitchControl pitch;
     ESP_LOGI(
         TAG,
         "VOLUME READY: %u%%",
@@ -650,7 +721,10 @@ static void AudioTask(void* argument)
         volume.IsMuted() ||
         volume.GetPercent() == 0);
 
-    static AudioEngine engine(dsp);
+    static PlaybackRateAudioOutput playbackRate(dsp);
+    playbackRate.SetSemitones(pitch.GetSemitones());
+
+    static AudioEngine engine(playbackRate);
 
     Sample samples[5] = {
         {1, "KICK", "/sdcard/pad1.wav"},
@@ -861,15 +935,49 @@ static void AudioTask(void* argument)
                 }
                 break;
             }
+
+            case AudioCommandType::PitchUp:
+            case AudioCommandType::PitchDown: {
+                PitchControl next = pitch;
+                const bool changed =
+                    command.type ==
+                        AudioCommandType::PitchUp
+                    ? next.Increase()
+                    : next.Decrease();
+
+                if (!changed) {
+                    break;
+                }
+
+                pitch = next;
+                playbackRate.SetSemitones(
+                    pitch.GetSemitones());
+
+                ESP_LOGI(
+                    TAG,
+                    "PITCH: %+d ST (rate %.4f)",
+                    static_cast<int>(
+                        pitch.GetSemitones()),
+                    static_cast<double>(
+                        playbackRate.GetRate()));
+                break;
+            }
+
+            case AudioCommandType::ResetPitch:
+                if (pitch.Reset()) {
+                    playbackRate.SetSemitones(0);
+                    ESP_LOGI(TAG, "PITCH: 0 ST (reset)");
+                }
+                break;
         }
 
         PublishDisplaySnapshot(
-            engine, selectedSample, volume);
+            engine, selectedSample, volume, pitch);
         lastDisplayPublish = xTaskGetTickCount();
     };
 
     PublishDisplaySnapshot(
-        engine, selectedSample, volume);
+        engine, selectedSample, volume, pitch);
 
     while (true) {
         AudioCommand command{};
@@ -890,11 +998,11 @@ static void AudioTask(void* argument)
         if (result == PlaybackStepResult::Finished) {
             ESP_LOGI(TAG, "Playback finished");
             PublishDisplaySnapshot(
-                engine, selectedSample, volume);
+                engine, selectedSample, volume, pitch);
         } else if (result == PlaybackStepResult::Error) {
             ESP_LOGE(TAG, "Playback failed");
             PublishDisplaySnapshot(
-                engine, selectedSample, volume);
+                engine, selectedSample, volume, pitch);
         }
 
         const TickType_t now = xTaskGetTickCount();
@@ -903,7 +1011,7 @@ static void AudioTask(void* argument)
             now - lastDisplayPublish >=
                 pdMS_TO_TICKS(500)) {
             PublishDisplaySnapshot(
-                engine, selectedSample, volume);
+                engine, selectedSample, volume, pitch);
             lastDisplayPublish = now;
         }
     }

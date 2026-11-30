@@ -4,7 +4,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 #include "IAudioOutput.hpp"
 
@@ -34,5 +33,5 @@ private:
     uint16_t channels_ = 0;
     bool configured_ = false;
 
-    std::vector<uint8_t> buffer_;
+    std::array<uint8_t, 2048> buffer_{};
 };

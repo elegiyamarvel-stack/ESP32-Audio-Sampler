@@ -14,6 +14,8 @@ idf_component_register(
         "DisplayManager.cpp"
         "RotaryEncoder.cpp"
         "VolumeControl.cpp"
+        "PitchControl.cpp"
+        "PlaybackRateAudioOutput.cpp"
 
     INCLUDE_DIRS
         "."

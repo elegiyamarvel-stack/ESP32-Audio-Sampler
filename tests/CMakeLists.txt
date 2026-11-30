@@ -117,3 +117,20 @@ add_test(
     NAME RotaryEncoderTests
     COMMAND test_rotary_encoder
 )
+
+# Streaming playback-rate pitch tests
+add_executable(test_playback_rate
+    PlaybackRateAudioOutput_test.cpp
+    ../main/PlaybackRateAudioOutput.cpp
+    ../main/PitchControl.cpp
+    ../main/VolumeControl.cpp
+)
+
+target_include_directories(test_playback_rate PRIVATE
+    ../main
+)
+
+add_test(
+    NAME PlaybackRateTests
+    COMMAND test_playback_rate
+)

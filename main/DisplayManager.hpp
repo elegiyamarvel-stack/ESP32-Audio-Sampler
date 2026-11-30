@@ -23,7 +23,8 @@ public:
         const char* line2,
         const char* line3,
         const char* line4,
-        const char* line5 = nullptr
+        const char* line5 = nullptr,
+        const char* line6 = nullptr
     );
 
     bool IsReady() const;

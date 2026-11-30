@@ -62,53 +62,71 @@ bool DspAudioOutput::Write(
         return false;
     }
 
-    buffer_.resize(size);
-    std::memcpy(buffer_.data(), data, size);
+    const size_t frameBytes =
+        static_cast<size_t>(channels_) * 2U;
+    size_t inputOffset = 0;
 
-    const size_t count = size / 2;
+    while (inputOffset < size) {
+        size_t chunk = std::min(
+            buffer_.size(), size - inputOffset);
+        chunk -= chunk % frameBytes;
 
-    for (size_t i = 0; i < count; ++i) {
-        const size_t offset = i * 2;
-        const size_t channel = i % channels_;
-
-        const uint16_t raw =
-            static_cast<uint16_t>(buffer_[offset]) |
-            (static_cast<uint16_t>(
-                buffer_[offset + 1]) << 8);
-
-        const int32_t signedSample =
-            raw >= 0x8000
-                ? static_cast<int32_t>(raw) - 65536
-                : static_cast<int32_t>(raw);
-
-        float value = silenced_
-            ? 0.0f
-            : static_cast<float>(signedSample) * gain_;
-
-        if (filterEnabled_) {
-            previous_[channel] +=
-                alpha_ * (value - previous_[channel]);
-
-            value = previous_[channel];
+        if (chunk == 0) {
+            return false;
         }
 
-        // Limit values to the 16-bit PCM range.
-        value = std::clamp(value, -32768.0f, 32767.0f);
+        std::memcpy(
+            buffer_.data(), data + inputOffset, chunk);
 
-        const int32_t result =
-            static_cast<int32_t>(std::lround(value));
+        const size_t count = chunk / 2U;
 
-        const uint16_t encoded =
-            static_cast<uint16_t>(result);
+        for (size_t i = 0; i < count; ++i) {
+            const size_t offset = i * 2U;
+            const size_t channel = i % channels_;
 
-        buffer_[offset] =
-            static_cast<uint8_t>(encoded & 0xFF);
+            const uint16_t raw =
+                static_cast<uint16_t>(buffer_[offset]) |
+                (static_cast<uint16_t>(
+                    buffer_[offset + 1]) << 8U);
 
-        buffer_[offset + 1] =
-            static_cast<uint8_t>((encoded >> 8) & 0xFF);
+            const int32_t signedSample =
+                raw >= 0x8000
+                    ? static_cast<int32_t>(raw) - 65536
+                    : static_cast<int32_t>(raw);
+
+            float value = silenced_
+                ? 0.0f
+                : static_cast<float>(signedSample) * gain_;
+
+            if (filterEnabled_) {
+                previous_[channel] +=
+                    alpha_ * (value - previous_[channel]);
+
+                value = previous_[channel];
+            }
+
+            value = std::clamp(
+                value, -32768.0f, 32767.0f);
+
+            const int32_t result =
+                static_cast<int32_t>(std::lround(value));
+            const uint16_t encoded =
+                static_cast<uint16_t>(result);
+
+            buffer_[offset] =
+                static_cast<uint8_t>(encoded & 0xFFU);
+            buffer_[offset + 1U] =
+                static_cast<uint8_t>(encoded >> 8U);
+        }
+
+        if (!output_.Write(buffer_.data(), chunk)) {
+            return false;
+        }
+
+        inputOffset += chunk;
     }
 
-    return output_.Write(buffer_.data(), buffer_.size());
+    return true;
 }
 
 void DspAudioOutput::Finish()

@@ -159,12 +159,29 @@ static void TestSilence()
     dsp.Stop();
 }
 
+static void TestLargeBlockIsChunked()
+{
+    CaptureOutput capture;
+    DspAudioOutput dsp(capture);
+    dsp.SetGain(1.0f);
+    dsp.SetFilterEnabled(false);
+
+    assert(dsp.Configure(MakeFormat()));
+
+    std::vector<uint8_t> pcm(8192, 0x00);
+    assert(dsp.Write(pcm.data(), pcm.size()));
+    assert(capture.samples == pcm);
+
+    dsp.Stop();
+}
+
 int main()
 {
     TestGain();
     TestLimiter();
     TestLowPass();
     TestSilence();
+    TestLargeBlockIsChunked();
 
     std::cout
         << "All DSP tests passed!\n";
