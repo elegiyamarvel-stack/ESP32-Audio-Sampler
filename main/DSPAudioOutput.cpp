@@ -27,6 +27,11 @@ void DspAudioOutput::SetFilterEnabled(bool enabled)
     filterEnabled_ = enabled;
 }
 
+void DspAudioOutput::SetSilenced(bool silenced)
+{
+    silenced_ = silenced;
+}
+
 bool DspAudioOutput::Configure(const WavInfo& info)
 {
     configured_ = false;
@@ -76,8 +81,9 @@ bool DspAudioOutput::Write(
                 ? static_cast<int32_t>(raw) - 65536
                 : static_cast<int32_t>(raw);
 
-        float value =
-            static_cast<float>(signedSample) * gain_;
+        float value = silenced_
+            ? 0.0f
+            : static_cast<float>(signedSample) * gain_;
 
         if (filterEnabled_) {
             previous_[channel] +=

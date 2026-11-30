@@ -8,6 +8,15 @@
 
 static const char* TAG = "ES8388";
 
+namespace {
+constexpr uint8_t LOUT1_VOLUME = 0x2E;
+constexpr uint8_t ROUT1_VOLUME = 0x2F;
+constexpr uint8_t LOUT2_VOLUME = 0x30;
+constexpr uint8_t ROUT2_VOLUME = 0x31;
+constexpr uint8_t DAC_CONTROL3 = 0x19;
+constexpr uint8_t kOutputVolumeRange = 0x1E;
+}
+
 ES8388Codec::ES8388Codec(
     i2c_master_bus_handle_t bus,
     SemaphoreHandle_t i2cMutex)
@@ -37,9 +46,87 @@ esp_err_t ES8388Codec::WriteRegister(
     return err;
 }
 
-esp_err_t ES8388Codec::SetMute(bool mute)
+uint8_t ES8388Codec::VolumeToRegister(uint8_t percent)
 {
-    return WriteRegister(0x19, mute ? 0x04 : 0x00);
+    const uint8_t limited =
+        percent > 100 ? 100 : percent;
+
+    // The active LyraT speaker path behaves as attenuation:
+    // lower register values are louder, higher values quieter.
+    // Zero percent is additionally guaranteed by DAC mute and
+    // PCM silencing.
+    return static_cast<uint8_t>(
+        (static_cast<uint16_t>(100U - limited) *
+         kOutputVolumeRange + 50U) / 100U);
+}
+
+esp_err_t ES8388Codec::ApplyMute()
+{
+    const bool effectiveMute =
+        muted_ || !playbackActive_ ||
+        volumePercent_ == 0;
+
+    return WriteRegister(
+        DAC_CONTROL3,
+        effectiveMute ? 0x04 : 0x00);
+}
+
+esp_err_t ES8388Codec::SetVolume(uint8_t percent)
+{
+    if (percent > 100) {
+        percent = 100;
+    }
+
+    const esp_err_t err = WriteRegister(
+        LOUT1_VOLUME,
+        VolumeToRegister(percent));
+
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    // On ESP32-LyraT V4.3 the left NS4150 input is fed by
+    // DAC_LOUT1. Other outputs remain unchanged at runtime.
+    volumePercent_ = percent;
+    return ApplyMute();
+}
+
+esp_err_t ES8388Codec::SetMuted(bool muted)
+{
+    const bool previous = muted_;
+    muted_ = muted;
+
+    const esp_err_t err = ApplyMute();
+
+    if (err != ESP_OK) {
+        muted_ = previous;
+    }
+
+    return err;
+}
+
+esp_err_t ES8388Codec::SetPlaybackActive(bool active)
+{
+    const bool previous = playbackActive_;
+    playbackActive_ = active;
+
+    const esp_err_t err = ApplyMute();
+
+    if (err != ESP_OK) {
+        playbackActive_ = previous;
+    }
+
+    return err;
+}
+
+uint8_t ES8388Codec::GetVolume() const
+{
+    return volumePercent_;
+}
+
+bool ES8388Codec::IsMuted() const
+{
+    return muted_;
 }
 
 esp_err_t ES8388Codec::Init()
@@ -67,7 +154,7 @@ esp_err_t ES8388Codec::Init()
 
     // Basic 16-bit stereo DAC configuration.
     const RegisterValue setup[] = {
-        {0x19, 0x04}, // Mute DAC initially
+        {DAC_CONTROL3, 0x04}, // Mute DAC initially
         {0x01, 0x50}, // Control 2
         {0x02, 0x00}, // Chip power
         {0x35, 0xA0},
@@ -85,10 +172,12 @@ esp_err_t ES8388Codec::Init()
         {0x2D, 0x00},
         {0x1A, 0x00}, // Left DAC digital volume: 0 dB
         {0x1B, 0x00}, // Right DAC digital volume: 0 dB
-        {0x2E, 0x1E}, // LOUT1 volume: 0 dB
-        {0x2F, 0x1E}, // ROUT1 volume: 0 dB
-        {0x30, 0x1E}, // LOUT2 volume: 0 dB
-        {0x31, 0x1E}, // ROUT2 volume: 0 dB
+        {LOUT1_VOLUME,
+         VolumeToRegister(volumePercent_)},
+        {ROUT1_VOLUME,
+         VolumeToRegister(volumePercent_)},
+        {LOUT2_VOLUME, 0x1E}, // LOUT2 volume: 0 dB
+        {ROUT2_VOLUME, 0x1E}, // ROUT2 volume: 0 dB
         {0x03, 0xFF}, // ADC disabled
         {0x04, 0x3C}  // DAC and outputs enabled
     };

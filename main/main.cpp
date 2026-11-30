@@ -22,6 +22,8 @@
 #include "Esp32I2SAudioOutput.hpp"
 #include "DspAudioOutput.hpp"
 #include "DisplayManager.hpp"
+#include "RotaryEncoder.hpp"
+#include "VolumeControl.hpp"
 
 static const char* TAG = "AudioSampler";
 
@@ -30,15 +32,28 @@ constexpr uint8_t MCP_ADDR = 0x27;
 // MCP23017 registers (BANK = 0).
 constexpr uint8_t IODIRA = 0x00;
 constexpr uint8_t IODIRB = 0x01;
+constexpr uint8_t GPPUA  = 0x0C;
 constexpr uint8_t GPPUB  = 0x0D;
+constexpr uint8_t GPIOA  = 0x12;
 constexpr uint8_t GPIOB  = 0x13;
 constexpr uint8_t OLATA  = 0x14;
+
+constexpr uint8_t ENCODER_CLK_MASK = 1U << 5U;
+constexpr uint8_t ENCODER_DT_MASK  = 1U << 6U;
+constexpr uint8_t ENCODER_SW_MASK  = 1U << 7U;
+constexpr uint8_t ENCODER_MASK =
+    ENCODER_CLK_MASK |
+    ENCODER_DT_MASK |
+    ENCODER_SW_MASK;
 
 enum class AudioCommandType : uint8_t {
     SelectSample,
     PlayPause,
     Stop,
-    Restart
+    Restart,
+    VolumeUp,
+    VolumeDown,
+    ToggleMute
 };
 
 struct AudioCommand {
@@ -52,13 +67,19 @@ struct DisplaySnapshot {
     PlaybackState state;
     uint32_t positionMs;
     uint32_t durationMs;
+    uint8_t volumePercent;
+    bool muted;
 };
 
 struct DisplayTaskContext {
     DisplayManager* display;
 };
 
-constexpr UBaseType_t AUDIO_COMMAND_QUEUE_LENGTH = 8;
+struct MatrixTaskContext {
+    i2c_master_bus_handle_t bus;
+};
+
+constexpr UBaseType_t AUDIO_COMMAND_QUEUE_LENGTH = 32;
 
 static QueueHandle_t g_commands = nullptr;
 static QueueHandle_t g_displayQueue = nullptr;
@@ -71,7 +92,8 @@ static float GainForPad(uint8_t padId)
 
 static void PublishDisplaySnapshot(
     const AudioEngine& engine,
-    const Sample* selectedSample)
+    const Sample* selectedSample,
+    const VolumeControl& volume)
 {
     if (g_displayQueue == nullptr) {
         return;
@@ -81,6 +103,8 @@ static void PublishDisplaySnapshot(
     snapshot.state = engine.GetState();
     snapshot.positionMs = engine.GetPositionMs();
     snapshot.durationMs = engine.GetDurationMs();
+    snapshot.volumePercent = volume.GetPercent();
+    snapshot.muted = volume.IsMuted();
 
     if (selectedSample != nullptr) {
         snapshot.padId = selectedSample->padId;
@@ -111,6 +135,7 @@ static void DisplayTask(void* argument)
 
         char sampleLine[22] = "PAD --";
         char positionLine[22] = "00:00 / 00:00";
+        char volumeLine[22] = "VOLUME 95%";
         const char* stateText = "STOPPED";
 
         if (snapshot.padId != 0) {
@@ -156,11 +181,28 @@ static void DisplayTask(void* argument)
             positionLine[0] = '\0';
         }
 
+        if (snapshot.muted) {
+            std::snprintf(
+                volumeLine,
+                sizeof(volumeLine),
+                "MUTED SAVED %u%%",
+                static_cast<unsigned>(
+                    snapshot.volumePercent));
+        } else {
+            std::snprintf(
+                volumeLine,
+                sizeof(volumeLine),
+                "VOLUME %u%%",
+                static_cast<unsigned>(
+                    snapshot.volumePercent));
+        }
+
         const esp_err_t err = context->display->Show(
             "AUDIO SAMPLER",
             sampleLine,
             stateText,
-            positionLine);
+            positionLine,
+            volumeLine);
 
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "OLED updates disabled");
@@ -259,7 +301,19 @@ static esp_err_t InitMatrix(
     if (err != ESP_OK) return err;
 
     // Pull-ups on PB0-PB3.
-    return WriteReg(dev, GPPUB, 0x0F);
+    err = WriteReg(dev, GPPUB, 0x0F);
+    if (err != ESP_OK) return err;
+
+    // Preserve unrelated GPA pull-ups and enable them only for
+    // the encoder inputs on GPA5 (CLK), GPA6 (DT), GPA7 (SW).
+    uint8_t pullupsA = 0;
+    err = ReadReg(dev, GPPUA, pullupsA);
+    if (err != ESP_OK) return err;
+
+    pullupsA = static_cast<uint8_t>(
+        pullupsA | ENCODER_MASK);
+
+    return WriteReg(dev, GPPUA, pullupsA);
 }
 
 static esp_err_t ScanMatrix(
@@ -306,8 +360,9 @@ static esp_err_t ScanMatrix(
 // Reads buttons without blocking playback.
 static void MatrixTask(void* argument)
 {
-    auto bus =
-        static_cast<i2c_master_bus_handle_t>(argument);
+    auto* context =
+        static_cast<MatrixTaskContext*>(argument);
+    const auto bus = context->bus;
 
     i2c_device_config_t cfg = {};
     cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
@@ -344,7 +399,9 @@ static void MatrixTask(void* argument)
     }
 
     ESP_LOGI(TAG, "MATRIX READY");
+    ESP_LOGI(TAG, "ENCODER READY: GPA5/GPA6/GPA7");
 
+    RotaryEncoder encoder;
     bool pressedLatched[16] = {};
     bool releasePending[16] = {};
     TickType_t releaseStarted[16] = {};
@@ -354,6 +411,7 @@ static void MatrixTask(void* argument)
 
     while (true) {
         uint16_t pressed = 0;
+        uint8_t encoderPins = ENCODER_MASK;
 
         if (xSemaphoreTake(
                 g_i2cMutex, portMAX_DELAY) != pdTRUE) {
@@ -363,6 +421,11 @@ static void MatrixTask(void* argument)
         }
 
         err = ScanMatrix(dev, pressed);
+
+        if (err == ESP_OK) {
+            err = ReadReg(dev, GPIOA, encoderPins);
+        }
+
         xSemaphoreGive(g_i2cMutex);
 
         if (err != ESP_OK) {
@@ -373,6 +436,26 @@ static void MatrixTask(void* argument)
         }
 
         TickType_t now = xTaskGetTickCount();
+        const RotaryEncoderUpdate encoderUpdate =
+            encoder.Update(
+                (encoderPins & ENCODER_CLK_MASK) != 0,
+                (encoderPins & ENCODER_DT_MASK) != 0,
+                (encoderPins & ENCODER_SW_MASK) == 0,
+                static_cast<uint32_t>(
+                    now * portTICK_PERIOD_MS));
+
+        if (encoderUpdate.steps > 0) {
+            ESP_LOGI(TAG, "ENCODER: clockwise");
+            SendAudioCommand(AudioCommandType::VolumeUp);
+        } else if (encoderUpdate.steps < 0) {
+            ESP_LOGI(TAG, "ENCODER: counterclockwise");
+            SendAudioCommand(AudioCommandType::VolumeDown);
+        }
+
+        if (encoderUpdate.buttonPressed) {
+            ESP_LOGI(TAG, "ENCODER: button pressed");
+            SendAudioCommand(AudioCommandType::ToggleMute);
+        }
 
         for (int i = 0; i < 16; ++i) {
             const bool current =
@@ -426,7 +509,7 @@ static void MatrixTask(void* argument)
             }
         }
 
-        vTaskDelay(pdMS_TO_TICKS(10));
+        vTaskDelay(pdMS_TO_TICKS(2));
     }
 }
 
@@ -515,6 +598,12 @@ static void AudioTask(void* argument)
         return;
     }
 
+    VolumeControl volume(codec.GetVolume());
+    ESP_LOGI(
+        TAG,
+        "VOLUME READY: %u%%",
+        static_cast<unsigned>(volume.GetPercent()));
+
     static Esp32I2SAudioOutput output(codec);
 
     err = output.Init();
@@ -557,6 +646,9 @@ static void AudioTask(void* argument)
     static DspAudioOutput dsp(output);
     dsp.SetGain(1.0f);
     dsp.SetFilterEnabled(false);
+    dsp.SetSilenced(
+        volume.IsMuted() ||
+        volume.GetPercent() == 0);
 
     static AudioEngine engine(dsp);
 
@@ -588,11 +680,15 @@ static void AudioTask(void* argument)
         }
     }
 
+    static MatrixTaskContext matrixContext{
+        bus
+    };
+
     if (xTaskCreate(
             MatrixTask,
             "MatrixTask",
             6144,
-            bus,
+            &matrixContext,
             4,
             nullptr) != pdPASS) {
 
@@ -701,13 +797,79 @@ static void AudioTask(void* argument)
                     }
                 }
                 break;
+
+            case AudioCommandType::VolumeUp:
+            case AudioCommandType::VolumeDown: {
+                VolumeControl next = volume;
+                const bool changed =
+                    command.type ==
+                        AudioCommandType::VolumeUp
+                    ? next.Increase(5)
+                    : next.Decrease(5);
+
+                if (!changed) {
+                    break;
+                }
+
+                const esp_err_t volumeError =
+                    codec.SetVolume(next.GetPercent());
+
+                if (volumeError == ESP_OK) {
+                    volume = next;
+                    dsp.SetSilenced(
+                        volume.IsMuted() ||
+                        volume.GetPercent() == 0);
+                    ESP_LOGI(
+                        TAG,
+                        "VOLUME: %u%%",
+                        static_cast<unsigned>(
+                            volume.GetPercent()));
+                } else {
+                    ESP_LOGE(
+                        TAG,
+                        "Volume update failed: %s",
+                        esp_err_to_name(volumeError));
+                }
+                break;
+            }
+
+            case AudioCommandType::ToggleMute: {
+                VolumeControl next = volume;
+                next.ToggleMute();
+
+                const esp_err_t muteError =
+                    codec.SetMuted(next.IsMuted());
+
+                if (muteError == ESP_OK) {
+                    volume = next;
+                    dsp.SetSilenced(
+                        volume.IsMuted() ||
+                        volume.GetPercent() == 0);
+                    ESP_LOGI(
+                        TAG,
+                        "VOLUME: %s (%u%% saved)",
+                        volume.IsMuted()
+                            ? "MUTED"
+                            : "UNMUTED",
+                        static_cast<unsigned>(
+                            volume.GetPercent()));
+                } else {
+                    ESP_LOGE(
+                        TAG,
+                        "Mute update failed: %s",
+                        esp_err_to_name(muteError));
+                }
+                break;
+            }
         }
 
-        PublishDisplaySnapshot(engine, selectedSample);
+        PublishDisplaySnapshot(
+            engine, selectedSample, volume);
         lastDisplayPublish = xTaskGetTickCount();
     };
 
-    PublishDisplaySnapshot(engine, selectedSample);
+    PublishDisplaySnapshot(
+        engine, selectedSample, volume);
 
     while (true) {
         AudioCommand command{};
@@ -728,11 +890,11 @@ static void AudioTask(void* argument)
         if (result == PlaybackStepResult::Finished) {
             ESP_LOGI(TAG, "Playback finished");
             PublishDisplaySnapshot(
-                engine, selectedSample);
+                engine, selectedSample, volume);
         } else if (result == PlaybackStepResult::Error) {
             ESP_LOGE(TAG, "Playback failed");
             PublishDisplaySnapshot(
-                engine, selectedSample);
+                engine, selectedSample, volume);
         }
 
         const TickType_t now = xTaskGetTickCount();
@@ -741,7 +903,7 @@ static void AudioTask(void* argument)
             now - lastDisplayPublish >=
                 pdMS_TO_TICKS(500)) {
             PublishDisplaySnapshot(
-                engine, selectedSample);
+                engine, selectedSample, volume);
             lastDisplayPublish = now;
         }
     }

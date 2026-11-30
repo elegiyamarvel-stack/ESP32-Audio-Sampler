@@ -101,3 +101,19 @@ add_test(
     NAME DspAudioOutputTests
     COMMAND test_dsp
 )
+
+# Rotary encoder and volume-state tests
+add_executable(test_rotary_encoder
+    RotaryEncoder_test.cpp
+    ../main/RotaryEncoder.cpp
+    ../main/VolumeControl.cpp
+)
+
+target_include_directories(test_rotary_encoder PRIVATE
+    ../main
+)
+
+add_test(
+    NAME RotaryEncoderTests
+    COMMAND test_rotary_encoder
+)

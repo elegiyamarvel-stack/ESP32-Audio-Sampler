@@ -133,7 +133,7 @@ bool Esp32I2SAudioOutput::Configure(
     }
 
     if (enabled_) {
-        codec_.SetMute(true);
+        codec_.SetPlaybackActive(false);
 
         if (i2s_channel_disable(tx_) != ESP_OK) {
             return false;
@@ -165,7 +165,7 @@ bool Esp32I2SAudioOutput::Configure(
 
     enabled_ = true;
 
-    if (codec_.SetMute(false) != ESP_OK) {
+    if (codec_.SetPlaybackActive(true) != ESP_OK) {
         i2s_channel_disable(tx_);
         enabled_ = false;
         return false;
@@ -306,7 +306,7 @@ void Esp32I2SAudioOutput::Stop()
         return;
     }
 
-    codec_.SetMute(true);
+    codec_.SetPlaybackActive(false);
     i2s_channel_disable(tx_);
     enabled_ = false;
 

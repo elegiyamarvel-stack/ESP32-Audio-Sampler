@@ -136,11 +136,35 @@ static void TestLowPass()
     dsp.Stop();
 }
 
+static void TestSilence()
+{
+    CaptureOutput capture;
+    DspAudioOutput dsp(capture);
+
+    dsp.SetGain(2.0f);
+    dsp.SetFilterEnabled(false);
+    dsp.SetSilenced(true);
+
+    assert(dsp.Configure(MakeFormat()));
+
+    const uint8_t pcm[] = {
+        0xFF, 0x7F,
+        0x00, 0x80
+    };
+
+    assert(dsp.Write(pcm, sizeof(pcm)));
+    assert(ReadSample(capture.samples, 0) == 0);
+    assert(ReadSample(capture.samples, 2) == 0);
+
+    dsp.Stop();
+}
+
 int main()
 {
     TestGain();
     TestLimiter();
     TestLowPass();
+    TestSilence();
 
     std::cout
         << "All DSP tests passed!\n";

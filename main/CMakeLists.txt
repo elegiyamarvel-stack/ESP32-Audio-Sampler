@@ -12,6 +12,8 @@ idf_component_register(
         "Esp32I2SAudioOutput.cpp"
         "DspAudioOutput.cpp"
         "DisplayManager.cpp"
+        "RotaryEncoder.cpp"
+        "VolumeControl.cpp"
 
     INCLUDE_DIRS
         "."

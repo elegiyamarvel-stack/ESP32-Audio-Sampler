@@ -241,16 +241,25 @@ esp_err_t DisplayManager::Show(
     const char* line1,
     const char* line2,
     const char* line3,
-    const char* line4)
+    const char* line4,
+    const char* line5)
 {
     if (!ready_) return ESP_ERR_INVALID_STATE;
 
     Clear();
 
-    DrawText(0, 0, line1);
-    DrawText(0, 2, line2);
-    DrawText(0, 4, line3);
-    DrawText(0, 6, line4);
+    if (line5 != nullptr) {
+        DrawText(0, 0, line1);
+        DrawText(0, 1, line2);
+        DrawText(0, 3, line3);
+        DrawText(0, 5, line4);
+        DrawText(0, 7, line5);
+    } else {
+        DrawText(0, 0, line1);
+        DrawText(0, 2, line2);
+        DrawText(0, 4, line3);
+        DrawText(0, 6, line4);
+    }
 
     esp_err_t err = SendBuffer();
 
