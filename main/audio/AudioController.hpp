@@ -1,12 +1,13 @@
 #pragma once
 
-#include "audio/AudioCommand.hpp"
 #include "audio/AudioEngine.hpp"
 #include "audio/PcmGainAudioOutput.hpp"
 #include "display/DisplayController.hpp"
 #include "audio/ES8388Codec.hpp"
 #include "audio/PitchControl.hpp"
 #include "audio/PlaybackRateAudioOutput.hpp"
+#include "model/AudioCommand.hpp"
+#include "model/DisplayState.hpp"
 #include "model/SampleManager.hpp"
 #include "audio/VolumeControl.hpp"
 #include "freertos/FreeRTOS.h"
@@ -34,6 +35,13 @@ private:
         const char* name,
         const char* path);
     void ProcessCommand(const AudioCommand& command);
+    void HandlePlaybackCommand(
+        const AudioCommand& command);
+    void HandleVolumeCommand(
+        const AudioCommand& command);
+    void HandlePitchCommand(
+        const AudioCommand& command);
+    DisplayState BuildDisplayState() const;
     void PublishDisplay();
 
     AudioEngine& engine_;

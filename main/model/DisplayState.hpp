@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-#include "audio/AudioEngine.hpp"
+#include "model/PlaybackState.hpp"
 
 struct DisplayState {
     uint8_t padId = 0;

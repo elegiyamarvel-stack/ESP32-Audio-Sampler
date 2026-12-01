@@ -41,9 +41,6 @@ public:
     esp_err_t WriteOutputA(
         uint8_t mask,
         uint8_t value);
-    esp_err_t WriteOutputB(
-        uint8_t mask,
-        uint8_t value);
 
     esp_err_t ReadPortA(uint8_t& value);
     esp_err_t ReadPortB(uint8_t& value);
@@ -74,5 +71,4 @@ private:
     uint8_t pullupsA_ = 0x00;
     uint8_t pullupsB_ = 0x00;
     uint8_t outputA_ = 0x00;
-    uint8_t outputB_ = 0x00;
 };

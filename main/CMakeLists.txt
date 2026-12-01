@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "app_main.cpp"
+        "application/SamplerApplication.cpp"
         "audio/AudioController.cpp"
         "audio/AudioEngine.cpp"
         "audio/WavReader.cpp"

@@ -1,8 +1,6 @@
 
 #pragma once
 
-#include <string>
-
 #include "esp_err.h"
 #include "sdmmc_cmd.h"
 
@@ -12,7 +10,6 @@ public:
     void Unmount();
 
     bool IsMounted() const;
-    bool FileExists(const std::string& path) const;
 
 private:
     static constexpr const char* kMountPoint = "/sdcard";

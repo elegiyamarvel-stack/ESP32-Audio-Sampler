@@ -2,11 +2,11 @@
 
 #include <cstdint>
 
-#include "audio/AudioCommand.hpp"
 #include "BoardConfig.hpp"
 #include "input/InputScanner.hpp"
 #include "drivers/MCP23017.hpp"
 #include "input/RotaryEncoder.hpp"
+#include "model/AudioCommand.hpp"
 #include "driver/i2c_master.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"

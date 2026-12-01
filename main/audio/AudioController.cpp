@@ -1,8 +1,6 @@
 #include "audio/AudioController.hpp"
 
 #include <cstdio>
-#include <string>
-
 #include "audio/WavReader.hpp"
 #include "esp_log.h"
 
@@ -82,17 +80,11 @@ bool AudioController::RegisterSample(
     WavInfo info{};
 
     if (!reader.ReadHeader(sample.path, info)) {
-        const std::string alternatePath =
-            sample.path + ".wav";
-
-        if (reader.ReadHeader(alternatePath, info)) {
-            sample.path = alternatePath;
-        } else {
-            ESP_LOGW(
-                TAG,
-                "No valid WAV for PAD %u",
-                static_cast<unsigned>(sample.padId));
-        }
+        ESP_LOGW(
+            TAG,
+            "No valid WAV for PAD %u: %s",
+            static_cast<unsigned>(sample.padId),
+            sample.path.c_str());
     }
 
     if (sampleManager_.AssignSample(sample)) {
@@ -115,6 +107,34 @@ void AudioController::ProcessCommand(
     const AudioCommand& command)
 {
     switch (command.type) {
+        case AudioCommandType::SelectSample:
+        case AudioCommandType::PlayPause:
+        case AudioCommandType::Stop:
+        case AudioCommandType::Restart:
+            HandlePlaybackCommand(command);
+            break;
+
+        case AudioCommandType::VolumeUp:
+        case AudioCommandType::VolumeDown:
+        case AudioCommandType::ToggleMute:
+            HandleVolumeCommand(command);
+            break;
+
+        case AudioCommandType::PitchUp:
+        case AudioCommandType::PitchDown:
+        case AudioCommandType::ResetPitch:
+            HandlePitchCommand(command);
+            break;
+    }
+
+    PublishDisplay();
+    lastDisplayPublish_ = xTaskGetTickCount();
+}
+
+void AudioController::HandlePlaybackCommand(
+    const AudioCommand& command)
+{
+    switch (command.type) {
         case AudioCommandType::SelectSample: {
             const Sample* sample =
                 sampleManager_.GetSample(command.padId);
@@ -124,7 +144,7 @@ void AudioController::ProcessCommand(
                     TAG,
                     "No sample assigned to PAD %u",
                     static_cast<unsigned>(command.padId));
-                break;
+                return;
             }
 
             selectedSample_ = sample;
@@ -144,7 +164,7 @@ void AudioController::ProcessCommand(
                     "Cannot start PAD %u",
                     static_cast<unsigned>(command.padId));
             }
-            break;
+            return;
         }
 
         case AudioCommandType::PlayPause:
@@ -173,12 +193,12 @@ void AudioController::ProcessCommand(
                     ESP_LOGE(TAG, "Play failed");
                 }
             }
-            break;
+            return;
 
         case AudioCommandType::Stop:
             engine_.Stop();
             ESP_LOGI(TAG, "Playback stopped");
-            break;
+            return;
 
         case AudioCommandType::Restart:
             if (!selectedSample_) {
@@ -195,112 +215,111 @@ void AudioController::ProcessCommand(
                     ESP_LOGE(TAG, "Restart failed");
                 }
             }
-            break;
+            return;
 
-        case AudioCommandType::VolumeUp:
-        case AudioCommandType::VolumeDown: {
-            VolumeControl next = volume_;
-            const bool changed =
-                command.type ==
-                    AudioCommandType::VolumeUp
-                ? next.Increase(5)
-                : next.Decrease(5);
-
-            if (!changed) {
-                break;
-            }
-
-            const esp_err_t err =
-                codec_.SetVolume(next.GetPercent());
-
-            if (err == ESP_OK) {
-                volume_ = next;
-                pcmGain_.SetSilenced(
-                    volume_.IsMuted() ||
-                    volume_.GetPercent() == 0);
-                ESP_LOGI(
-                    TAG,
-                    "VOLUME: %u%%",
-                    static_cast<unsigned>(
-                        volume_.GetPercent()));
-            } else {
-                ESP_LOGE(
-                    TAG,
-                    "Volume update failed: %s",
-                    esp_err_to_name(err));
-            }
-            break;
-        }
-
-        case AudioCommandType::ToggleMute: {
-            VolumeControl next = volume_;
-            next.ToggleMute();
-
-            const esp_err_t err =
-                codec_.SetMuted(next.IsMuted());
-
-            if (err == ESP_OK) {
-                volume_ = next;
-                pcmGain_.SetSilenced(
-                    volume_.IsMuted() ||
-                    volume_.GetPercent() == 0);
-                ESP_LOGI(
-                    TAG,
-                    "VOLUME: %s (%u%% saved)",
-                    volume_.IsMuted()
-                        ? "MUTED"
-                        : "UNMUTED",
-                    static_cast<unsigned>(
-                        volume_.GetPercent()));
-            } else {
-                ESP_LOGE(
-                    TAG,
-                    "Mute update failed: %s",
-                    esp_err_to_name(err));
-            }
-            break;
-        }
-
-        case AudioCommandType::PitchUp:
-        case AudioCommandType::PitchDown: {
-            PitchControl next = pitch_;
-            const bool changed =
-                command.type ==
-                    AudioCommandType::PitchUp
-                ? next.Increase()
-                : next.Decrease();
-
-            if (!changed) {
-                break;
-            }
-
-            pitch_ = next;
-            playbackRate_.SetSemitones(
-                pitch_.GetSemitones());
-
-            ESP_LOGI(
-                TAG,
-                "PITCH: %+d ST (rate %.4f)",
-                static_cast<int>(
-                    pitch_.GetSemitones()),
-                static_cast<double>(
-                    playbackRate_.GetRate()));
-            break;
-        }
-
-        case AudioCommandType::ResetPitch:
-            if (pitch_.Reset()) {
-                playbackRate_.SetSemitones(0);
-                ESP_LOGI(TAG, "PITCH: 0 ST (reset)");
-            }
-            break;
+        default:
+            return;
     }
-
-    PublishDisplay();
-    lastDisplayPublish_ = xTaskGetTickCount();
 }
 
-void AudioController::PublishDisplay()
+void AudioController::HandleVolumeCommand(
+    const AudioCommand& command)
+{
+    if (command.type == AudioCommandType::ToggleMute) {
+        VolumeControl next = volume_;
+        next.ToggleMute();
+
+        const esp_err_t err =
+            codec_.SetMuted(next.IsMuted());
+
+        if (err == ESP_OK) {
+            volume_ = next;
+            pcmGain_.SetSilenced(
+                volume_.IsMuted() ||
+                volume_.GetPercent() == 0);
+            ESP_LOGI(
+                TAG,
+                "VOLUME: %s (%u%% saved)",
+                volume_.IsMuted()
+                    ? "MUTED"
+                    : "UNMUTED",
+                static_cast<unsigned>(
+                    volume_.GetPercent()));
+        } else {
+            ESP_LOGE(
+                TAG,
+                "Mute update failed: %s",
+                esp_err_to_name(err));
+        }
+        return;
+    }
+
+    VolumeControl next = volume_;
+    const bool changed =
+        command.type == AudioCommandType::VolumeUp
+            ? next.Increase(5)
+            : next.Decrease(5);
+
+    if (!changed) {
+        return;
+    }
+
+    const esp_err_t err =
+        codec_.SetVolume(next.GetPercent());
+
+    if (err == ESP_OK) {
+        volume_ = next;
+        pcmGain_.SetSilenced(
+            volume_.IsMuted() ||
+            volume_.GetPercent() == 0);
+        ESP_LOGI(
+            TAG,
+            "VOLUME: %u%%",
+            static_cast<unsigned>(
+                volume_.GetPercent()));
+    } else {
+        ESP_LOGE(
+            TAG,
+            "Volume update failed: %s",
+            esp_err_to_name(err));
+    }
+}
+
+void AudioController::HandlePitchCommand(
+    const AudioCommand& command)
+{
+    if (command.type == AudioCommandType::ResetPitch) {
+        if (pitch_.Reset()) {
+            playbackRate_.SetSemitones(0);
+            ESP_LOGI(TAG, "PITCH: 0 ST (reset)");
+        }
+        return;
+    }
+
+    PitchControl next = pitch_;
+    const bool changed =
+        command.type == AudioCommandType::PitchUp
+            ? next.Increase()
+            : next.Decrease();
+
+    if (!changed) {
+        return;
+    }
+
+    pitch_ = next;
+    playbackRate_.SetSemitones(
+        pitch_.GetSemitones());
+
+    ESP_LOGI(
+        TAG,
+        "PITCH: %+d ST (rate %.4f)",
+        static_cast<int>(
+            pitch_.GetSemitones()),
+        static_cast<double>(
+            playbackRate_.GetRate()));
+}
+
+DisplayState AudioController::BuildDisplayState() const
 {
     DisplayState state{};
     state.playback = engine_.GetState();
@@ -319,7 +338,12 @@ void AudioController::PublishDisplay()
             selectedSample_->name.c_str());
     }
 
-    display_.Publish(state);
+    return state;
+}
+
+void AudioController::PublishDisplay()
+{
+    display_.Publish(BuildDisplayState());
 }
 
 void AudioController::Run()

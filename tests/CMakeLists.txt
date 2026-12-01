@@ -64,7 +64,7 @@ add_test(
 
 
 
-# Windows sampler with pitch shifting and DSP
+# Windows sampler with SoundTouch pitch and PCM gain
 add_executable(sampler_demo
     SamplerDemo.cpp
     PitchAudioOutput.cpp
@@ -87,19 +87,19 @@ target_link_libraries(sampler_demo PRIVATE
 )
 
 
-# Digital signal processing tests
-add_executable(test_dsp
+# PCM gain, mute, clipping and chunking tests
+add_executable(test_pcm_gain
     PcmGainAudioOutput_test.cpp
     ../main/audio/PcmGainAudioOutput.cpp
 )
 
-target_include_directories(test_dsp PRIVATE
+target_include_directories(test_pcm_gain PRIVATE
     ../main
 )
 
 add_test(
     NAME PcmGainAudioOutputTests
-    COMMAND test_dsp
+    COMMAND test_pcm_gain
 )
 
 # Rotary encoder and volume-state tests

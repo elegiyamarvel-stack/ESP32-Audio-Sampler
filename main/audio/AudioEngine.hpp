@@ -7,14 +7,9 @@
 #include <cstdio>
 
 #include "model/Sample.hpp"
+#include "model/PlaybackState.hpp"
 #include "audio/IAudioOutput.hpp"
 #include "audio/WavReader.hpp"
-
-enum class PlaybackState {
-    Stopped,
-    Playing,
-    Paused
-};
 
 enum class PlaybackStepResult {
     Idle,

@@ -10,7 +10,6 @@ constexpr uint8_t GPPUB  = 0x0D;
 constexpr uint8_t GPIOA  = 0x12;
 constexpr uint8_t GPIOB  = 0x13;
 constexpr uint8_t OLATA  = 0x14;
-constexpr uint8_t OLATB  = 0x15;
 
 }
 
@@ -66,10 +65,7 @@ esp_err_t MCP23017::ReadInitialState()
     err = ReadRegister(GPPUB, pullupsB_);
     if (err != ESP_OK) return err;
 
-    err = ReadRegister(OLATA, outputA_);
-    if (err != ESP_OK) return err;
-
-    return ReadRegister(OLATB, outputB_);
+    return ReadRegister(OLATA, outputA_);
 }
 
 esp_err_t MCP23017::WriteRegister(
@@ -169,14 +165,6 @@ esp_err_t MCP23017::WriteOutputA(
 {
     return UpdateRegister(
         OLATA, mask, value, outputA_);
-}
-
-esp_err_t MCP23017::WriteOutputB(
-    uint8_t mask,
-    uint8_t value)
-{
-    return UpdateRegister(
-        OLATB, mask, value, outputB_);
 }
 
 esp_err_t MCP23017::ReadPortA(uint8_t& value)

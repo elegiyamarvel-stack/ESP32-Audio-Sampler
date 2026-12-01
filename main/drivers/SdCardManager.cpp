@@ -73,20 +73,3 @@ bool SdCardManager::IsMounted() const
 {
     return mounted_;
 }
-
-bool SdCardManager::FileExists(
-    const std::string& path) const
-{
-    if (!mounted_) {
-        return false;
-    }
-
-    FILE* file = fopen(path.c_str(), "rb");
-
-    if (file == nullptr) {
-        return false;
-    }
-
-    fclose(file);
-    return true;
-}
