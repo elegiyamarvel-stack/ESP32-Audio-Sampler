@@ -19,7 +19,7 @@ add_compile_options(
 # SampleManager tests
 add_executable(test_sample_manager
     SampleManager_test.cpp
-    ../main/SampleManager.cpp
+    ../main/model/SampleManager.cpp
 )
 
 target_include_directories(test_sample_manager PRIVATE
@@ -34,7 +34,7 @@ add_test(
 # WavReader tests
 add_executable(test_wav_reader
     WavReader_test.cpp
-    ../main/WavReader.cpp
+    ../main/audio/WavReader.cpp
 )
 
 target_include_directories(test_wav_reader PRIVATE
@@ -49,8 +49,8 @@ add_test(
 # AudioEngine tests
 add_executable(test_audio_engine
     AudioEngine_test.cpp
-    ../main/AudioEngine.cpp
-    ../main/WavReader.cpp
+    ../main/audio/AudioEngine.cpp
+    ../main/audio/WavReader.cpp
 )
 
 target_include_directories(test_audio_engine PRIVATE
@@ -64,15 +64,15 @@ add_test(
 
 
 
-# Windows sampler with pitch shifting and DSP
+# Windows sampler with SoundTouch pitch and PCM gain
 add_executable(sampler_demo
     SamplerDemo.cpp
     PitchAudioOutput.cpp
     WindowsAudioOutput.cpp
-    ../main/SampleManager.cpp
-    ../main/WavReader.cpp
-    ../main/AudioEngine.cpp
-    ../main/DspAudioOutput.cpp
+    ../main/model/SampleManager.cpp
+    ../main/audio/WavReader.cpp
+    ../main/audio/AudioEngine.cpp
+    ../main/audio/PcmGainAudioOutput.cpp
 )
 
 target_include_directories(sampler_demo PRIVATE
@@ -87,26 +87,26 @@ target_link_libraries(sampler_demo PRIVATE
 )
 
 
-# Digital signal processing tests
-add_executable(test_dsp
-    DspAudioOutput_test.cpp
-    ../main/DspAudioOutput.cpp
+# PCM gain, mute, clipping and chunking tests
+add_executable(test_pcm_gain
+    PcmGainAudioOutput_test.cpp
+    ../main/audio/PcmGainAudioOutput.cpp
 )
 
-target_include_directories(test_dsp PRIVATE
+target_include_directories(test_pcm_gain PRIVATE
     ../main
 )
 
 add_test(
-    NAME DspAudioOutputTests
-    COMMAND test_dsp
+    NAME PcmGainAudioOutputTests
+    COMMAND test_pcm_gain
 )
 
 # Rotary encoder and volume-state tests
 add_executable(test_rotary_encoder
     RotaryEncoder_test.cpp
-    ../main/RotaryEncoder.cpp
-    ../main/VolumeControl.cpp
+    ../main/input/RotaryEncoder.cpp
+    ../main/audio/VolumeControl.cpp
 )
 
 target_include_directories(test_rotary_encoder PRIVATE
@@ -121,9 +121,9 @@ add_test(
 # Streaming playback-rate pitch tests
 add_executable(test_playback_rate
     PlaybackRateAudioOutput_test.cpp
-    ../main/PlaybackRateAudioOutput.cpp
-    ../main/PitchControl.cpp
-    ../main/VolumeControl.cpp
+    ../main/audio/PlaybackRateAudioOutput.cpp
+    ../main/audio/PitchControl.cpp
+    ../main/audio/VolumeControl.cpp
 )
 
 target_include_directories(test_playback_rate PRIVATE

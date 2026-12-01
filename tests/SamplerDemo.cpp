@@ -9,10 +9,10 @@
 #include <string>
 #include <thread>
 
-#include "SampleManager.hpp"
-#include "WavReader.hpp"
-#include "AudioEngine.hpp"
-#include "DspAudioOutput.hpp"
+#include "model/SampleManager.hpp"
+#include "audio/WavReader.hpp"
+#include "audio/AudioEngine.hpp"
+#include "audio/PcmGainAudioOutput.hpp"
 #include "PitchAudioOutput.hpp"
 #include "WindowsAudioOutput.hpp"
 
@@ -114,16 +114,13 @@ int main()
     PrintSamples(samples);
 
     WindowsAudioOutput windowsOutput;
-    DspAudioOutput dsp(windowsOutput);
-    PitchAudioOutput pitch(dsp);
+    PcmGainAudioOutput pcmGain(windowsOutput);
+    PitchAudioOutput pitch(pcmGain);
     AudioEngine engine(pitch);
 
-    dsp.SetGain(0.8f);
-    dsp.SetFilterEnabled(false);
+    pcmGain.SetGain(0.8f);
 
     int semitones = 0;
-    bool filterEnabled = false;
-
     pitch.SetSemitones(0);
 
     std::thread playbackThread;
@@ -153,7 +150,6 @@ int main()
         << "1-5   Play sample from beginning\n"
         << "SPACE Pause / Resume\n"
         << "X     Stop and reset\n"
-        << "6     Toggle low-pass filter\n"
         << "A/D   Pitch down / up\n"
         << "S     Reset pitch\n"
         << "R     Rescan SD card files\n"
@@ -205,25 +201,6 @@ int main()
             StopCurrent();
             RegisterSamples(samples, root);
             PrintSamples(samples);
-            continue;
-        }
-
-        // Toggle LPF after current sound finishes.
-        if (key == '6') {
-            if (!playbackFinished.load()) {
-                std::cout
-                    << "Stop audio before changing DSP\n";
-                continue;
-            }
-
-            filterEnabled = !filterEnabled;
-            dsp.SetFilterEnabled(filterEnabled);
-
-            std::cout
-                << "LOW-PASS FILTER: "
-                << (filterEnabled ? "ON" : "OFF")
-                << "\n";
-
             continue;
         }
 
@@ -284,10 +261,7 @@ int main()
                 << " | " << selected.name
                 << " | PITCH "
                 << (semitones >= 0 ? "+" : "")
-                << semitones
-                << " | LPF "
-                << (filterEnabled ? "ON" : "OFF")
-                << "\n";
+                << semitones << "\n";
 
             playbackThread = std::thread(
                 [&, selected]() {

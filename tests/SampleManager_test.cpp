@@ -3,7 +3,7 @@
 #include <iostream>
 #include <string>
 
-#include "SampleManager.hpp"
+#include "model/SampleManager.hpp"
 
 void TestAssignSample()
 {

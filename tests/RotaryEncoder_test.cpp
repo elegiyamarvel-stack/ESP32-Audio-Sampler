@@ -2,8 +2,8 @@
 #include <cstdint>
 #include <iostream>
 
-#include "RotaryEncoder.hpp"
-#include "VolumeControl.hpp"
+#include "input/RotaryEncoder.hpp"
+#include "audio/VolumeControl.hpp"
 
 static RotaryEncoderUpdate Update(
     RotaryEncoder& encoder,

@@ -6,7 +6,7 @@
 #include <iostream>
 #include <vector>
 
-#include "AudioEngine.hpp"
+#include "audio/AudioEngine.hpp"
 
 class TestAudioOutput : public IAudioOutput {
 public:

@@ -10,7 +10,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 
-#include "IAudioOutput.hpp"
+#include "audio/IAudioOutput.hpp"
 
 class WindowsAudioOutput : public IAudioOutput {
 public:
