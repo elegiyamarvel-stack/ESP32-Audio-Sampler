@@ -5,9 +5,9 @@
 #include <iostream>
 #include <vector>
 
-#include "PitchControl.hpp"
-#include "PlaybackRateAudioOutput.hpp"
-#include "VolumeControl.hpp"
+#include "audio/PitchControl.hpp"
+#include "audio/PlaybackRateAudioOutput.hpp"
+#include "audio/VolumeControl.hpp"
 
 class CaptureRateOutput : public IAudioOutput {
 public:

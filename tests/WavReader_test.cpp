@@ -6,7 +6,7 @@
 #include <iostream>
 #include <string>
 
-#include "WavReader.hpp"
+#include "audio/WavReader.hpp"
 
 static void Write16(std::ofstream& out, uint16_t value)
 {

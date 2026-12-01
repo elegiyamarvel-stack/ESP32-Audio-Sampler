@@ -7,7 +7,7 @@
 
 #include <soundtouch/SoundTouch.h>
 
-#include "IAudioOutput.hpp"
+#include "audio/IAudioOutput.hpp"
 
 class PitchAudioOutput : public IAudioOutput {
 public:
