@@ -33,7 +33,8 @@ static void Write32(std::ofstream& out, uint32_t value)
 static void CreateTestWav(
     const std::string& path,
     uint32_t rate,
-    uint16_t format = 1
+    uint16_t format = 1,
+    uint16_t channels = 2
 )
 {
     std::ofstream out(path, std::ios::binary);
@@ -41,24 +42,26 @@ static void CreateTestWav(
 
     // RIFF header
     out.write("RIFF", 4);
-    Write32(out, 40);
+    const uint16_t blockAlign =
+        static_cast<uint16_t>(channels * 2U);
+    Write32(out, 36U + blockAlign);
     out.write("WAVE", 4);
 
     // PCM format chunk
     out.write("fmt ", 4);
     Write32(out, 16);
     Write16(out, format);
-    Write16(out, 2);
+    Write16(out, channels);
     Write32(out, rate);
-    Write32(out, rate * 4);
-    Write16(out, 4);
+    Write32(out, rate * blockAlign);
+    Write16(out, blockAlign);
     Write16(out, 16);
 
-    // One stereo PCM frame
+    // One PCM frame
     out.write("data", 4);
-    Write32(out, 4);
+    Write32(out, blockAlign);
     const char samples[4] = {0, 0, 0, 0};
-    out.write(samples, 4);
+    out.write(samples, blockAlign);
 
     out.close();
     assert(out.good());
@@ -149,6 +152,36 @@ void TestMissingFile()
     assert(!reader.ReadHeader(
         "file_that_does_not_exist.wav", info
     ));
+
+    const WavReadResult result =
+        reader.ReadHeaderDetailed(
+            "file_that_does_not_exist.wav",
+            info);
+    assert(result.error == WavReadError::OpenFailed);
+}
+
+void TestDetailedErrorsAndMonoParsing()
+{
+    const std::string floatPath =
+        "test_detailed_float.wav";
+    CreateTestWav(floatPath, 44100, 3);
+
+    WavReader reader;
+    WavInfo info{};
+    const WavReadResult floatResult =
+        reader.ReadHeaderDetailed(floatPath, info);
+    assert(floatResult.error ==
+        WavReadError::UnsupportedEncoding);
+    std::remove(floatPath.c_str());
+
+    const std::string monoPath = "test_mono.wav";
+    CreateTestWav(monoPath, 44100, 1, 1);
+    const WavReadResult monoResult =
+        reader.ReadHeaderDetailed(monoPath, info);
+    assert(monoResult);
+    assert(info.channels == 1);
+    assert(info.dataSize == 2);
+    std::remove(monoPath.c_str());
 }
 
 int main()
@@ -159,6 +192,7 @@ int main()
     TestUnsupportedRate();
     TestInvalidHeader();
     TestMissingFile();
+    TestDetailedErrorsAndMonoParsing();
 
     std::cout << "WavReader: all tests passed!\n";
     return 0;

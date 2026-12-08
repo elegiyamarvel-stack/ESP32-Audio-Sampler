@@ -9,6 +9,8 @@
 static const char* TAG = "ES8388";
 
 namespace {
+constexpr TickType_t kI2cLockTimeout =
+    pdMS_TO_TICKS(100);
 constexpr uint8_t LOUT1_VOLUME = 0x2E;
 constexpr uint8_t ROUT1_VOLUME = 0x2F;
 constexpr uint8_t LOUT2_VOLUME = 0x30;
@@ -39,7 +41,8 @@ esp_err_t ES8388Codec::WriteRegister(
     const uint8_t data[] = {reg, value};
 
     if (xSemaphoreTake(
-            i2cMutex_, portMAX_DELAY) != pdTRUE) {
+            i2cMutex_,
+            kI2cLockTimeout) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
 

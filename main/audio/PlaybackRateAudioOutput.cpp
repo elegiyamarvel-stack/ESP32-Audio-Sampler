@@ -31,6 +31,22 @@ float PlaybackRateAudioOutput::GetRate() const
     return targetRate_;
 }
 
+uint32_t PlaybackRateAudioOutput::GetOutputPositionMs() const
+{
+    if (sampleRate_ == 0) {
+        return 0;
+    }
+
+    return static_cast<uint32_t>(
+        outputFrames_ * 1000ULL / sampleRate_);
+}
+
+void PlaybackRateAudioOutput::
+    PreservePositionOnNextConfigure()
+{
+    preservePositionOnConfigure_ = true;
+}
+
 bool PlaybackRateAudioOutput::Configure(
     const WavInfo& info)
 {
@@ -43,6 +59,13 @@ bool PlaybackRateAudioOutput::Configure(
     }
 
     channels_ = info.channels;
+    sampleRate_ = info.sampleRate;
+
+    if (!preservePositionOnConfigure_) {
+        outputFrames_ = 0;
+    }
+
+    preservePositionOnConfigure_ = false;
     currentRate_ = targetRate_;
     configured_ = output_.Configure(info);
     return configured_;
@@ -198,6 +221,7 @@ bool PlaybackRateAudioOutput::EmitFrame(
     }
 
     outputBytes_ += frameBytes;
+    ++outputFrames_;
     return true;
 }
 

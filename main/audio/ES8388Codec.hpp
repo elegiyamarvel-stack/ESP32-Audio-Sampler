@@ -10,9 +10,9 @@
 
 class ES8388Codec {
 public:
-    // Close to the previous 0 dB setting without starting at
-    // the absolute maximum.
-    static constexpr uint8_t kDefaultVolumePercent = 95;
+    // Safe first-boot value. Persistent settings override it
+    // after NVS is initialized.
+    static constexpr uint8_t kDefaultVolumePercent = 50;
 
     ES8388Codec(
         i2c_master_bus_handle_t bus,

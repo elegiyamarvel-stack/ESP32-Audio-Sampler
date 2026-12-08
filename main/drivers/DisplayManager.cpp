@@ -8,6 +8,9 @@
 
 namespace {
 
+constexpr TickType_t kI2cLockTimeout =
+    pdMS_TO_TICKS(100);
+
 static const char* TAG = "DisplayManager";
 
 // Font: digits 0-9 and letters A-Z, 5x7 pixels.
@@ -100,7 +103,8 @@ esp_err_t DisplayManager::Transmit(
     }
 
     if (xSemaphoreTake(
-            i2cMutex_, portMAX_DELAY) != pdTRUE) {
+            i2cMutex_,
+            kI2cLockTimeout) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
 
@@ -122,8 +126,17 @@ esp_err_t DisplayManager::Init(
     uint8_t address,
     uint32_t sclSpeedHz)
 {
-    if (!bus_ || device_) {
+    if (!bus_) {
         return ESP_ERR_INVALID_STATE;
+    }
+
+    if (device_) {
+        if (ready_) {
+            return ESP_ERR_INVALID_STATE;
+        }
+
+        i2c_master_bus_rm_device(device_);
+        device_ = nullptr;
     }
 
     i2c_device_config_t config = {};
@@ -169,6 +182,7 @@ esp_err_t DisplayManager::Init(
     }
 
     ready_ = true;
+    hasSentFramebuffer_ = false;
     Clear();
 
     err = SendBuffer();
@@ -210,32 +224,53 @@ esp_err_t DisplayManager::SendBuffer()
 {
     if (!device_) return ESP_ERR_INVALID_STATE;
 
-    // Horizontal addressing: all 128 columns, pages 0-7.
-    const uint8_t addressing[] = {
-        0x00, 0x21, 0x00, 0x7F,
-        0x22, 0x00, 0x07
-    };
+    constexpr size_t kPageSize = 128;
+    constexpr size_t kChunkSize = 32;
 
-    esp_err_t err =
-        Transmit(addressing, sizeof(addressing));
+    for (uint8_t page = 0; page < 8; ++page) {
+        const size_t pageOffset =
+            static_cast<size_t>(page) * kPageSize;
 
-    if (err != ESP_OK) return err;
+        if (hasSentFramebuffer_ &&
+            std::memcmp(
+                framebuffer_.data() + pageOffset,
+                sentFramebuffer_.data() + pageOffset,
+                kPageSize) == 0) {
+            continue;
+        }
 
-    // Send 16 display bytes per I2C transaction.
-    for (size_t i = 0; i < framebuffer_.size(); i += 16) {
-        uint8_t packet[17] = {0x40};
-
-        std::memcpy(
-            packet + 1,
-            framebuffer_.data() + i,
-            16
-        );
-
-        err = Transmit(packet, sizeof(packet));
+        const uint8_t addressing[] = {
+            0x00, 0x21, 0x00, 0x7F,
+            0x22, page, page
+        };
+        esp_err_t err =
+            Transmit(addressing, sizeof(addressing));
 
         if (err != ESP_OK) return err;
+
+        for (size_t offset = 0;
+             offset < kPageSize;
+             offset += kChunkSize) {
+            uint8_t packet[kChunkSize + 1] = {0x40};
+
+            std::memcpy(
+                packet + 1,
+                framebuffer_.data() +
+                    pageOffset + offset,
+                kChunkSize);
+
+            err = Transmit(packet, sizeof(packet));
+
+            if (err != ESP_OK) return err;
+        }
+
+        std::memcpy(
+            sentFramebuffer_.data() + pageOffset,
+            framebuffer_.data() + pageOffset,
+            kPageSize);
     }
 
+    hasSentFramebuffer_ = true;
     return ESP_OK;
 }
 

@@ -41,9 +41,16 @@ esp_err_t InputScanner::Init()
     if (err != ESP_OK) return err;
 
     // Preserve PA0-PA4 while enabling the volume encoder pull-ups.
-    return expander_.SetPullupsA(
+    err = expander_.SetPullupsA(
         BoardConfig::Input::VolumeEncoder::kMask,
         true);
+
+    if (err == ESP_OK) {
+        matrixButtons_ = 0;
+        currentRow_ = 0;
+    }
+
+    return err;
 }
 
 esp_err_t InputScanner::Scan(InputScanResult& result)
@@ -52,64 +59,53 @@ esp_err_t InputScanner::Scan(InputScanResult& result)
         return ESP_ERR_INVALID_STATE;
     }
 
-    result = {};
+    // Scan one matrix row per call so encoder sampling is not
+    // delayed by a complete 4x4 matrix cycle.
+    const uint8_t directions = static_cast<uint8_t>(
+        0xFFU ^ (1U << currentRow_));
+    esp_err_t err = expander_.SetDirectionA(
+        0xFF, directions);
 
-    for (uint8_t row = 0;
-         row < BoardConfig::Input::Matrix::kRowCount;
-         ++row) {
-        // Selected PA row is an output. Its OLATA bit is already
-        // LOW. Remaining rows and both encoders stay inputs.
-        const uint8_t directions = static_cast<uint8_t>(
-            0xFFU ^ (1U << row));
-
-        esp_err_t err = expander_.SetDirectionA(
-            0xFF, directions);
-
-        if (err != ESP_OK) {
-            RestoreRowsToInputs();
-            return err;
-        }
-
-        esp_rom_delay_us(100);
-
-        uint8_t portB = 0xFF;
-        err = expander_.ReadPortB(portB);
-
-        if (err != ESP_OK) {
-            RestoreRowsToInputs();
-            return err;
-        }
-
-        for (uint8_t column = 0;
-             column <
-                BoardConfig::Input::Matrix::kColumnCount;
-             ++column) {
-            if ((portB & (1U << column)) == 0) {
-                const uint8_t index =
-                    static_cast<uint8_t>(
-                        row *
-                            BoardConfig::Input::Matrix::
-                                kColumnCount +
-                        column);
-
-                result.matrixButtons |=
-                    static_cast<uint16_t>(
-                        1U << index);
-            }
-        }
+    if (err != ESP_OK) {
+        RestoreRowsToInputs();
+        return err;
     }
 
-    esp_err_t err = RestoreRowsToInputs();
-    if (err != ESP_OK) return err;
-
-    uint8_t portA = 0xFF;
-    err = expander_.ReadPortA(portA);
-    if (err != ESP_OK) return err;
+    esp_rom_delay_us(100);
 
     uint8_t portB = 0xFF;
     err = expander_.ReadPortB(portB);
-    if (err != ESP_OK) return err;
 
+    if (err != ESP_OK) {
+        RestoreRowsToInputs();
+        return err;
+    }
+
+    const uint8_t firstButton = static_cast<uint8_t>(
+        currentRow_ *
+        BoardConfig::Input::Matrix::kColumnCount);
+    const uint16_t rowMask = static_cast<uint16_t>(
+        0x0FU << firstButton);
+    matrixButtons_ = static_cast<uint16_t>(
+        matrixButtons_ & ~rowMask);
+
+    for (uint8_t column = 0;
+         column < BoardConfig::Input::Matrix::kColumnCount;
+         ++column) {
+        if ((portB & (1U << column)) == 0) {
+            matrixButtons_ |= static_cast<uint16_t>(
+                1U << (firstButton + column));
+        }
+    }
+
+    uint8_t portA = 0xFF;
+    err = expander_.ReadPortA(portA);
+    if (err != ESP_OK) {
+        RestoreRowsToInputs();
+        return err;
+    }
+
+    result.matrixButtons = matrixButtons_;
     result.volumeEncoderPins =
         static_cast<uint8_t>(
             portA &
@@ -118,6 +114,10 @@ esp_err_t InputScanner::Scan(InputScanResult& result)
         static_cast<uint8_t>(
             portB &
                 BoardConfig::Input::PitchEncoder::kMask);
+
+    currentRow_ = static_cast<uint8_t>(
+        (currentRow_ + 1U) %
+        BoardConfig::Input::Matrix::kRowCount);
 
     return ESP_OK;
 }

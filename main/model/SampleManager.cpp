@@ -24,3 +24,10 @@ const Sample* SampleManager::GetSample(uint8_t padId) const
 
     return &item.value();
 }
+
+void SampleManager::ClearAll()
+{
+    for (auto& sample : samples_) {
+        sample.reset();
+    }
+}

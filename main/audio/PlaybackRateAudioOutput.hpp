@@ -15,6 +15,8 @@ public:
     void SetSemitones(int semitones);
     int GetSemitones() const;
     float GetRate() const;
+    uint32_t GetOutputPositionMs() const;
+    void PreservePositionOnNextConfigure();
 
     bool Configure(const WavInfo& info) override;
     bool Write(const uint8_t* data, size_t size) override;
@@ -45,6 +47,9 @@ private:
     double phase_ = 0.0;
     float currentRate_ = 1.0f;
     float targetRate_ = 1.0f;
+    uint32_t sampleRate_ = 0;
+    uint64_t outputFrames_ = 0;
+    bool preservePositionOnConfigure_ = false;
 
     bool havePreviousFrame_ = false;
     bool configured_ = false;

@@ -1,6 +1,7 @@
 #include "audio/AudioEngine.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <climits>
 
 AudioEngine::AudioEngine(IAudioOutput& output)
@@ -35,8 +36,19 @@ void AudioEngine::StopInternal(bool resetPosition)
     }
 }
 
-PlaybackStepResult AudioEngine::FailPlayback()
+void AudioEngine::SetError(
+    AudioEngineError error,
+    int nativeCode)
 {
+    lastError_ = error;
+    lastNativeCode_ = nativeCode;
+}
+
+PlaybackStepResult AudioEngine::FailPlayback(
+    AudioEngineError error,
+    int nativeCode)
+{
+    SetError(error, nativeCode);
     StopInternal(true);
     return PlaybackStepResult::Error;
 }
@@ -45,22 +57,34 @@ bool AudioEngine::Start(const Sample& sample)
 {
     StopInternal(true);
     stopRequested_.store(false);
-
-    selectedSample_ = sample;
-    hasSelectedSample_ = true;
+    SetError(AudioEngineError::None);
     info_ = {};
 
-    if (!wavReader_.ReadHeader(sample.path, info_)) {
+    const WavReadResult wavResult =
+        wavReader_.ReadHeaderDetailed(
+            sample.path,
+            info_);
+
+    if (!wavResult) {
+        SetError(
+            wavResult.error == WavReadError::OpenFailed
+                ? AudioEngineError::WavOpenFailed
+                : AudioEngineError::InvalidWav,
+            wavResult.nativeCode);
         return false;
     }
 
     if (info_.dataOffset > LONG_MAX) {
+        SetError(AudioEngineError::FileSeekFailed);
         return false;
     }
 
     file_ = fopen(sample.path.c_str(), "rb");
 
     if (file_ == nullptr) {
+        SetError(
+            AudioEngineError::FileOpenFailed,
+            errno);
         return false;
     }
 
@@ -68,15 +92,23 @@ bool AudioEngine::Start(const Sample& sample)
             file_,
             static_cast<long>(info_.dataOffset),
             SEEK_SET) != 0) {
+        const int nativeCode = errno;
         CloseFile();
+        SetError(
+            AudioEngineError::FileSeekFailed,
+            nativeCode);
         return false;
     }
 
     if (!output_.Configure(info_)) {
         CloseFile();
+        SetError(
+            AudioEngineError::OutputConfigureFailed);
         return false;
     }
 
+    selectedSample_ = sample;
+    hasSelectedSample_ = true;
     positionBytes_ = 0;
     state_ = PlaybackState::Playing;
     return true;
@@ -95,7 +127,8 @@ PlaybackStepResult AudioEngine::ProcessBlock()
 
     if (file_ == nullptr ||
         positionBytes_ > info_.dataSize) {
-        return FailPlayback();
+        return FailPlayback(
+            AudioEngineError::InvalidState);
     }
 
     const uint32_t remaining =
@@ -115,11 +148,14 @@ PlaybackStepResult AudioEngine::ProcessBlock()
         buffer_.data(), 1, requested, file_);
 
     if (bytesRead != requested) {
-        return FailPlayback();
+        return FailPlayback(
+            AudioEngineError::FileReadFailed,
+            ferror(file_) ? errno : 0);
     }
 
     if (!output_.Write(buffer_.data(), bytesRead)) {
-        return FailPlayback();
+        return FailPlayback(
+            AudioEngineError::OutputWriteFailed);
     }
 
     positionBytes_ += static_cast<uint32_t>(bytesRead);
@@ -153,6 +189,8 @@ bool AudioEngine::Resume()
     }
 
     if (!output_.Configure(info_)) {
+        SetError(
+            AudioEngineError::OutputConfigureFailed);
         StopInternal(true);
         return false;
     }
@@ -202,6 +240,16 @@ bool AudioEngine::Play(const Sample& sample)
 PlaybackState AudioEngine::GetState() const
 {
     return state_;
+}
+
+AudioEngineError AudioEngine::GetLastError() const
+{
+    return lastError_;
+}
+
+int AudioEngine::GetLastNativeCode() const
+{
+    return lastNativeCode_;
 }
 
 uint32_t AudioEngine::GetPositionBytes() const

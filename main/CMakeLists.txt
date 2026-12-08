@@ -2,6 +2,9 @@ idf_component_register(
     SRCS
         "app_main.cpp"
         "application/SamplerApplication.cpp"
+        "diagnostics/ErrorStorage.cpp"
+        "diagnostics/TaskWatchdog.cpp"
+        "diagnostics/SystemMonitor.cpp"
         "audio/AudioController.cpp"
         "audio/AudioEngine.cpp"
         "audio/WavReader.cpp"
@@ -17,6 +20,7 @@ idf_component_register(
         "drivers/MCP23017.cpp"
         "drivers/SdCardManager.cpp"
         "drivers/DisplayManager.cpp"
+        "drivers/SettingsStorage.cpp"
         "model/SampleManager.cpp"
         "display/DisplayController.cpp"
 
@@ -31,6 +35,9 @@ idf_component_register(
         esp_driver_i2s
         esp_driver_sdmmc
         esp_rom
+        esp_system
+        heap
+        nvs_flash
         fatfs
         sdmmc
 )

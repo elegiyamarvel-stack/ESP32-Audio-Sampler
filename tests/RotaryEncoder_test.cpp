@@ -148,6 +148,12 @@ static void TestVolumeLimitsAndMute()
     assert(volume.GetPercent() == 10);
 }
 
+static void TestSafeDefaultVolume()
+{
+    VolumeControl volume;
+    assert(volume.GetPercent() == 50);
+}
+
 int main()
 {
     TestClockwise();
@@ -157,6 +163,7 @@ int main()
     TestInvalidAndStationaryInput();
     TestButtonDebounce();
     TestVolumeLimitsAndMute();
+    TestSafeDefaultVolume();
 
     std::cout
         << "All rotary encoder tests passed!\n";

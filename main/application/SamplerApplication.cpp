@@ -8,8 +8,10 @@
 #include "audio/PlaybackRateAudioOutput.hpp"
 #include "BoardConfig.hpp"
 #include "display/DisplayController.hpp"
+#include "diagnostics/SystemMonitor.hpp"
 #include "drivers/DisplayManager.hpp"
 #include "drivers/SdCardManager.hpp"
+#include "drivers/SettingsStorage.hpp"
 #include "input/InputController.hpp"
 #include "model/AudioCommand.hpp"
 #include "model/DisplayState.hpp"
@@ -35,6 +37,7 @@ bool SamplerApplication::Start()
     }
 
     ESP_LOGI(TAG, "STARTING HARDWARE SAMPLER");
+    SystemMonitor::ReportResetReason(errors_);
 
     if (!CreateQueues()) {
         return false;
@@ -46,7 +49,11 @@ bool SamplerApplication::Start()
             kAudioTaskStackSize,
             this,
             kAudioTaskPriority,
-            nullptr) != pdPASS) {
+            &audioTaskHandle_) != pdPASS) {
+        ReportSystemError(
+            ErrorCode::TaskCreateFailed,
+            ErrorDomain::FreeRtos,
+            ErrorSeverity::Fatal);
         ESP_LOGE(TAG, "Cannot create AudioTask");
         return false;
     }
@@ -62,6 +69,12 @@ bool SamplerApplication::CreateQueues()
         sizeof(AudioCommand));
 
     if (!commandQueue_) {
+        ReportSystemError(
+            ErrorCode::QueueCreateFailed,
+            ErrorDomain::FreeRtos,
+            ErrorSeverity::Fatal,
+            0,
+            0);
         ESP_LOGE(TAG, "Cannot create command queue");
         return false;
     }
@@ -71,6 +84,12 @@ bool SamplerApplication::CreateQueues()
         sizeof(DisplayState));
 
     if (!displayQueue_) {
+        ReportSystemError(
+            ErrorCode::QueueCreateFailed,
+            ErrorDomain::FreeRtos,
+            ErrorSeverity::Warning,
+            0,
+            1);
         ESP_LOGW(TAG, "Display queue unavailable");
     }
 
@@ -93,6 +112,11 @@ bool SamplerApplication::InitializeI2c()
         i2c_new_master_bus(&busConfig, &i2cBus_);
 
     if (err != ESP_OK) {
+        ReportSystemError(
+            ErrorCode::I2cBusInitFailed,
+            ErrorDomain::I2c,
+            ErrorSeverity::Fatal,
+            err);
         ESP_LOGE(
             TAG,
             "I2C failed: %s",
@@ -103,6 +127,12 @@ bool SamplerApplication::InitializeI2c()
     i2cMutex_ = xSemaphoreCreateMutex();
 
     if (!i2cMutex_) {
+        ReportSystemError(
+            ErrorCode::MutexCreateFailed,
+            ErrorDomain::FreeRtos,
+            ErrorSeverity::Fatal);
+        i2c_del_master_bus(i2cBus_);
+        i2cBus_ = nullptr;
         ESP_LOGE(TAG, "Cannot create I2C mutex");
         return false;
     }
@@ -138,7 +168,7 @@ esp_err_t SamplerApplication::ProbeI2cAddress(
     return err;
 }
 
-uint8_t SamplerApplication::DetectOledAddress() const
+uint8_t SamplerApplication::DetectOledAddress()
 {
     ESP_LOGI(TAG, "OLED TEST STARTED");
 
@@ -154,7 +184,42 @@ uint8_t SamplerApplication::DetectOledAddress() const
         return BoardConfig::Devices::kOledSecondaryAddress;
     }
 
+    ReportSystemError(
+        ErrorCode::DisplayInitFailed,
+        ErrorDomain::Display,
+        ErrorSeverity::Warning);
     return 0;
+}
+
+void SamplerApplication::ReportSystemError(
+    ErrorCode code,
+    ErrorDomain domain,
+    ErrorSeverity severity,
+    int32_t nativeCode,
+    uint32_t context)
+{
+    errors_.Report(
+        code,
+        domain,
+        severity,
+        nativeCode,
+        context,
+        xTaskGetTickCount());
+
+    if (severity == ErrorSeverity::Fatal) {
+        systemStatus_.SetState(SystemState::Fatal);
+    } else if (
+        severity == ErrorSeverity::Recoverable) {
+        systemStatus_.SetState(
+            SystemState::Recovering);
+    } else if (
+        systemStatus_.GetState() !=
+            SystemState::Fatal &&
+        systemStatus_.GetState() !=
+            SystemState::Recovering) {
+        systemStatus_.SetState(
+            SystemState::Degraded);
+    }
 }
 
 void SamplerApplication::AudioTaskEntry(void* argument)
@@ -170,17 +235,58 @@ void SamplerApplication::Run()
     ESP_LOGI(TAG, "AUDIO TASK STARTED");
 
     static SdCardManager sdCard;
+    static SettingsStorage settings(errors_);
+    uint8_t initialVolume =
+        SettingsStorage::kDefaultVolumePercent;
+    const bool settingsReady =
+        settings.Init() == ESP_OK;
 
-    esp_err_t err = sdCard.Mount();
+    if (settingsReady) {
+        if (!settings.LoadVolume(initialVolume)) {
+            initialVolume =
+                SettingsStorage::kDefaultVolumePercent;
+        }
 
-    if (err != ESP_OK) {
-        ESP_LOGE(
-            TAG,
-            "SD mount failed: %s",
-            esp_err_to_name(err));
-        return;
+        if (!settings.Start()) {
+            ReportSystemError(
+                ErrorCode::TaskCreateFailed,
+                ErrorDomain::FreeRtos,
+                ErrorSeverity::Warning,
+                0,
+                SystemMonitor::SettingsTask);
+            ESP_LOGW(TAG, "Settings task creation failed");
+        }
     }
 
+    ESP_LOGI(
+        TAG,
+        "Startup volume: %u%%",
+        static_cast<unsigned>(initialVolume));
+
+    uint32_t sdRetryDelayMs = 1000;
+    esp_err_t err = ESP_OK;
+
+    while ((err = sdCard.Mount()) != ESP_OK) {
+        ReportSystemError(
+            ErrorCode::SdMountFailed,
+            ErrorDomain::Storage,
+            ErrorSeverity::Recoverable,
+            err);
+        ESP_LOGE(
+            TAG,
+            "SD mount failed: %s; retry in %lu ms",
+            esp_err_to_name(err),
+            static_cast<unsigned long>(
+                sdRetryDelayMs));
+        vTaskDelay(pdMS_TO_TICKS(sdRetryDelayMs));
+        sdRetryDelayMs =
+            sdRetryDelayMs >= 2500
+                ? 5000
+                : sdRetryDelayMs * 2;
+    }
+
+    errors_.Clear(ErrorCode::SdMountFailed);
+    systemStatus_.SetState(SystemState::Starting);
     ESP_LOGI(TAG, "microSD mounted");
 
     if (!InitializeI2c()) {
@@ -197,6 +303,11 @@ void SamplerApplication::Run()
     err = codec.Init();
 
     if (err != ESP_OK) {
+        ReportSystemError(
+            ErrorCode::CodecInitFailed,
+            ErrorDomain::Codec,
+            ErrorSeverity::Fatal,
+            err);
         ESP_LOGE(
             TAG,
             "Codec failed: %s",
@@ -204,10 +315,30 @@ void SamplerApplication::Run()
         return;
     }
 
+    err = codec.SetVolume(initialVolume);
+
+    if (err != ESP_OK) {
+        ReportSystemError(
+            ErrorCode::CodecUpdateFailed,
+            ErrorDomain::Codec,
+            ErrorSeverity::Warning,
+            err);
+        ESP_LOGW(
+            TAG,
+            "Cannot restore volume: %s",
+            esp_err_to_name(err));
+    }
+
     static Esp32I2SAudioOutput output(codec);
     err = output.Init();
 
     if (err != ESP_OK) {
+        ReportSystemError(
+            ErrorCode::I2sInitFailed,
+            ErrorDomain::I2s,
+            ErrorSeverity::Fatal,
+            err);
+        codec.SetMuted(true);
         ESP_LOGE(
             TAG,
             "I2S failed: %s",
@@ -236,6 +367,12 @@ void SamplerApplication::Run()
                 "OLED initialized at 0x%02X",
                 oledAddress);
         } else {
+            ReportSystemError(
+                ErrorCode::DisplayInitFailed,
+                ErrorDomain::Display,
+                ErrorSeverity::Warning,
+                err,
+                oledAddress);
             ESP_LOGW(
                 TAG,
                 "OLED initialization failed: %s",
@@ -254,20 +391,45 @@ void SamplerApplication::Run()
     static AudioEngine engine(playbackRate);
     static DisplayController displayController(
         display,
-        displayQueue_);
+        displayQueue_,
+        errors_,
+        systemStatus_,
+        BoardConfig::Devices::kOledPrimaryAddress,
+        BoardConfig::Devices::kOledSecondaryAddress,
+        BoardConfig::I2c::kFrequencyHz);
     static AudioController audioController(
         engine,
         pcmGain,
         playbackRate,
         codec,
         displayController,
+        errors_,
+        systemStatus_,
+        sdCard,
+        settings,
         commandQueue_);
     static InputController inputController(
         i2cBus_,
         i2cMutex_,
+        errors_,
+        systemStatus_,
         commandQueue_);
 
     if (!audioController.Init()) {
+        ReportSystemError(
+            ErrorCode::ApplicationInitFailed,
+            ErrorDomain::Application,
+            ErrorSeverity::Fatal);
+        codec.SetMuted(true);
+
+        if (display.IsReady()) {
+            display.Show(
+                "AUDIO SAMPLER",
+                "SYSTEM FATAL",
+                "APP INIT",
+                "CHECK SERIAL");
+        }
+
         ESP_LOGE(TAG, "Audio controller init failed");
         return;
     }
@@ -277,6 +439,21 @@ void SamplerApplication::Run()
         BoardConfig::I2c::kFrequencyHz);
 
     if (err != ESP_OK) {
+        ReportSystemError(
+            ErrorCode::InputInitFailed,
+            ErrorDomain::Input,
+            ErrorSeverity::Fatal,
+            err);
+        codec.SetMuted(true);
+
+        if (display.IsReady()) {
+            display.Show(
+                "AUDIO SAMPLER",
+                "SYSTEM FATAL",
+                "INPUT INIT",
+                "CHECK SERIAL");
+        }
+
         ESP_LOGE(
             TAG,
             "Input controller init failed: %s",
@@ -285,14 +462,63 @@ void SamplerApplication::Run()
     }
 
     if (!inputController.Start()) {
+        ReportSystemError(
+            ErrorCode::TaskCreateFailed,
+            ErrorDomain::FreeRtos,
+            ErrorSeverity::Fatal,
+            0,
+            2);
+        codec.SetMuted(true);
+
+        if (display.IsReady()) {
+            display.Show(
+                "AUDIO SAMPLER",
+                "SYSTEM FATAL",
+                "INPUT TASK",
+                "CHECK SERIAL");
+        }
+
         ESP_LOGE(TAG, "Matrix task creation failed");
         return;
     }
 
-    if (display.IsReady() &&
-        displayQueue_ &&
+    if (displayQueue_ &&
         !displayController.Start()) {
+        ReportSystemError(
+            ErrorCode::TaskCreateFailed,
+            ErrorDomain::FreeRtos,
+            ErrorSeverity::Warning,
+            0,
+            3);
         ESP_LOGW(TAG, "Display task creation failed");
+    }
+
+    static SystemMonitor systemMonitor(
+        errors_,
+        systemStatus_);
+
+    if (!systemMonitor.Start(
+            audioTaskHandle_,
+            inputController.GetTaskHandle(),
+            displayController.GetTaskHandle(),
+            settings.GetTaskHandle())) {
+        ReportSystemError(
+            ErrorCode::TaskCreateFailed,
+            ErrorDomain::FreeRtos,
+            ErrorSeverity::Warning,
+            0,
+            SystemMonitor::MonitorTask);
+        ESP_LOGW(TAG, "Health task creation failed");
+    }
+
+    if (systemStatus_.GetState() !=
+            SystemState::Fatal &&
+        systemStatus_.GetState() !=
+            SystemState::Recovering) {
+        systemStatus_.SetState(
+            errors_.GetActiveCount() == 0
+                ? SystemState::Ready
+                : SystemState::Degraded);
     }
 
     ESP_LOGI(TAG, "SAMPLER READY: PRESS S1-S5");

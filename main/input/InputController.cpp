@@ -1,20 +1,49 @@
 #include "input/InputController.hpp"
 
+#include "diagnostics/SystemMonitor.hpp"
+#include "diagnostics/TaskWatchdog.hpp"
 #include "esp_log.h"
 
 namespace {
 
 const char* TAG = "AudioSampler";
+constexpr TickType_t kI2cLockTimeout =
+    pdMS_TO_TICKS(100);
+constexpr uint32_t kReinitializeThreshold = 5;
+
+void DelayWithWatchdog(
+    uint32_t delayMs,
+    bool watchdogRegistered)
+{
+    constexpr uint32_t kSliceMs = 500;
+
+    while (delayMs != 0) {
+        const uint32_t slice =
+            delayMs > kSliceMs
+                ? kSliceMs
+                : delayMs;
+        vTaskDelay(pdMS_TO_TICKS(slice));
+        delayMs -= slice;
+
+        if (watchdogRegistered) {
+            TaskWatchdog::Reset();
+        }
+    }
+}
 
 }
 
 InputController::InputController(
     i2c_master_bus_handle_t bus,
     SemaphoreHandle_t i2cMutex,
+    ErrorStorage& errors,
+    SystemStatus& systemStatus,
     QueueHandle_t commandQueue)
     : expander_(bus),
       scanner_(expander_),
       i2cMutex_(i2cMutex),
+      errors_(errors),
+      systemStatus_(systemStatus),
       commandQueue_(commandQueue)
 {
 }
@@ -23,12 +52,15 @@ esp_err_t InputController::Init(
     uint8_t address,
     uint32_t sclSpeedHz)
 {
+    address_ = address;
+
     if (!i2cMutex_ || !commandQueue_) {
         return ESP_ERR_INVALID_STATE;
     }
 
     if (xSemaphoreTake(
-            i2cMutex_, portMAX_DELAY) != pdTRUE) {
+            i2cMutex_,
+            kI2cLockTimeout) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
 
@@ -62,7 +94,12 @@ bool InputController::Start()
         6144,
         this,
         4,
-        nullptr) == pdPASS;
+        &taskHandle_) == pdPASS;
+}
+
+TaskHandle_t InputController::GetTaskHandle() const
+{
+    return taskHandle_;
 }
 
 void InputController::TaskEntry(void* argument)
@@ -73,13 +110,27 @@ void InputController::TaskEntry(void* argument)
 
 void InputController::Run()
 {
+    const bool watchdogRegistered =
+        TaskWatchdog::RegisterCurrent(
+            errors_,
+            SystemMonitor::InputTask);
+
     while (true) {
+        if (watchdogRegistered) {
+            TaskWatchdog::Reset();
+        }
+
         InputScanResult result{};
 
         if (xSemaphoreTake(
-                i2cMutex_, portMAX_DELAY) != pdTRUE) {
-            ESP_LOGE(TAG, "Cannot lock I2C for matrix scan");
-            vTaskDelay(pdMS_TO_TICKS(200));
+                i2cMutex_,
+                kI2cLockTimeout) != pdTRUE) {
+            HandleScanError(
+                ErrorCode::I2cLockTimeout,
+                ESP_ERR_TIMEOUT);
+            DelayWithWatchdog(
+                retryDelayMs_,
+                watchdogRegistered);
             continue;
         }
 
@@ -87,12 +138,24 @@ void InputController::Run()
         xSemaphoreGive(i2cMutex_);
 
         if (err != ESP_OK) {
-            ESP_LOGE(
-                TAG,
-                "Matrix scan error: %s",
-                esp_err_to_name(err));
-            vTaskDelay(pdMS_TO_TICKS(200));
+            HandleScanError(
+                ErrorCode::InputScanFailed,
+                err);
+
+            if (consecutiveErrors_ >=
+                kReinitializeThreshold) {
+                TryReinitialize();
+            }
+
+            DelayWithWatchdog(
+                retryDelayMs_,
+                watchdogRegistered);
             continue;
+        }
+
+        if (consecutiveErrors_ != 0) {
+            ESP_LOGI(TAG, "Input controller recovered");
+            ClearInputErrors();
         }
 
         const TickType_t now = xTaskGetTickCount();
@@ -117,6 +180,8 @@ bool InputController::SendCommand(
 
         if (xQueueSendToFront(
                 commandQueue_, &command, 0) == pdTRUE) {
+            errors_.Clear(
+                ErrorCode::CommandQueueFull);
             return true;
         }
 
@@ -128,17 +193,139 @@ bool InputController::SendCommand(
             ESP_LOGW(
                 TAG,
                 "Audio queue full: older command dropped");
+            errors_.Clear(
+                ErrorCode::CommandQueueFull);
             return true;
         }
     } else if (xQueueSend(
                    commandQueue_,
                    &command,
                    0) == pdTRUE) {
+        errors_.Clear(ErrorCode::CommandQueueFull);
         return true;
     }
 
+    errors_.Report(
+        ErrorCode::CommandQueueFull,
+        ErrorDomain::FreeRtos,
+        ErrorSeverity::Warning,
+        0,
+        static_cast<uint32_t>(type),
+        xTaskGetTickCount());
     ESP_LOGW(TAG, "Audio command queue full");
     return false;
+}
+
+void InputController::HandleScanError(
+    ErrorCode code,
+    esp_err_t cause)
+{
+    ++consecutiveErrors_;
+
+    errors_.Report(
+        code,
+        code == ErrorCode::I2cLockTimeout
+            ? ErrorDomain::I2c
+            : ErrorDomain::Input,
+        ErrorSeverity::Recoverable,
+        cause,
+        address_,
+        xTaskGetTickCount());
+
+    if (systemStatus_.GetState() !=
+            SystemState::Fatal &&
+        systemStatus_.GetState() !=
+            SystemState::Recovering) {
+        systemStatus_.SetState(
+            SystemState::Degraded);
+    }
+
+    if (consecutiveErrors_ == 1 ||
+        consecutiveErrors_ == 3 ||
+        consecutiveErrors_ % 25 == 0) {
+        ESP_LOGE(
+            TAG,
+            "Input scan failure #%lu: %s",
+            static_cast<unsigned long>(
+                consecutiveErrors_),
+            esp_err_to_name(cause));
+    }
+
+    if (consecutiveErrors_ >=
+        kReinitializeThreshold) {
+        retryDelayMs_ =
+            retryDelayMs_ >= 2500
+                ? 5000
+                : retryDelayMs_ * 2;
+    }
+}
+
+bool InputController::TryReinitialize()
+{
+    if (xSemaphoreTake(
+            i2cMutex_,
+            kI2cLockTimeout) != pdTRUE) {
+        return false;
+    }
+
+    const esp_err_t err = scanner_.Init();
+    xSemaphoreGive(i2cMutex_);
+
+    if (err != ESP_OK) {
+        return false;
+    }
+
+    ResetInputState();
+    ClearInputErrors();
+    ESP_LOGI(TAG, "MCP23017 input reinitialized");
+    return true;
+}
+
+void InputController::ClearInputErrors()
+{
+    errors_.Clear(
+        ErrorCode::InputScanFailed,
+        address_);
+    errors_.Clear(
+        ErrorCode::I2cLockTimeout,
+        address_);
+    consecutiveErrors_ = 0;
+    retryDelayMs_ = 200;
+    RefreshSystemState();
+}
+
+void InputController::ResetInputState()
+{
+    volumeEncoder_ = RotaryEncoder{};
+    pitchEncoder_ = RotaryEncoder{};
+
+    for (size_t i = 0;
+         i < BoardConfig::Input::Matrix::kButtonCount;
+         ++i) {
+        pressedLatched_[i] = false;
+        releasePending_[i] = false;
+        releaseStarted_[i] = 0;
+    }
+}
+
+void InputController::RefreshSystemState()
+{
+    if (systemStatus_.GetState() ==
+            SystemState::Fatal) {
+        return;
+    }
+
+    if (errors_.IsActive(ErrorCode::SdMountFailed) ||
+        errors_.IsActive(ErrorCode::SdReadFailed)) {
+        systemStatus_.SetState(
+            SystemState::Recovering);
+        return;
+    }
+
+    systemStatus_.SetState(
+        errors_.GetActiveCount() == 0
+            ? SystemState::Ready
+            : SystemState::Degraded);
 }
 
 void InputController::ProcessEncoders(

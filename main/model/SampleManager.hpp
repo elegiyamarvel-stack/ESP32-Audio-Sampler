@@ -14,6 +14,7 @@ public:
 
     bool AssignSample(const Sample& sample);
     const Sample* GetSample(uint8_t padId) const;
+    void ClearAll();
 
 private:
     std::array<std::optional<Sample>, kPadCount> samples_{};

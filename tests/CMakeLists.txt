@@ -134,3 +134,49 @@ add_test(
     NAME PlaybackRateTests
     COMMAND test_playback_rate
 )
+
+# Fixed-capacity diagnostic error storage tests
+add_executable(test_error_storage
+    ErrorStorage_test.cpp
+    ../main/diagnostics/ErrorStorage.cpp
+)
+
+target_include_directories(test_error_storage PRIVATE
+    ../main
+)
+
+target_link_libraries(test_error_storage PRIVATE
+    Threads::Threads
+)
+
+add_test(
+    NAME ErrorStorageTests
+    COMMAND test_error_storage
+)
+
+# Pure health-threshold fault injection tests
+add_executable(test_health_policy
+    HealthPolicy_test.cpp
+)
+
+target_include_directories(test_health_policy PRIVATE
+    ../main
+)
+
+add_test(
+    NAME HealthPolicyTests
+    COMMAND test_health_policy
+)
+
+add_executable(test_display_time
+    DisplayTime_test.cpp
+)
+
+target_include_directories(test_display_time PRIVATE
+    ../main
+)
+
+add_test(
+    NAME DisplayTimeTests
+    COMMAND test_display_time
+)

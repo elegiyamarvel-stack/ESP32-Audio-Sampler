@@ -115,6 +115,8 @@ static void TestOctavesAndIntermediatePitch()
     assert(high.Write(source.data(), source.size()));
     high.Finish();
     assert(FrameCount(highCapture) == 32);
+    assert(high.GetOutputPositionMs() ==
+        FrameCount(highCapture) * 1000U / 44100U);
 
     CaptureRateOutput lowCapture;
     PlaybackRateAudioOutput low(lowCapture);
@@ -124,6 +126,8 @@ static void TestOctavesAndIntermediatePitch()
     assert(low.Write(source.data(), source.size()));
     low.Finish();
     assert(FrameCount(lowCapture) == 128);
+    assert(low.GetOutputPositionMs() ==
+        FrameCount(lowCapture) * 1000U / 44100U);
 
     CaptureRateOutput middleCapture;
     PlaybackRateAudioOutput middle(middleCapture);
@@ -197,12 +201,19 @@ static void TestStopResumeAndPitchPersistence()
     pitch.SetSemitones(-7);
     assert(pitch.Configure(MakeFormat()));
     assert(pitch.Write(source.data(), source.size()));
+    const uint32_t positionBeforePause =
+        pitch.GetOutputPositionMs();
     pitch.Stop();
     assert(capture.stopCalls == 1);
+    assert(pitch.GetOutputPositionMs() ==
+        positionBeforePause);
     assert(pitch.GetSemitones() == -7);
 
     capture.bytes.clear();
+    pitch.PreservePositionOnNextConfigure();
     assert(pitch.Configure(MakeFormat()));
+    assert(pitch.GetOutputPositionMs() ==
+        positionBeforePause);
     assert(pitch.Write(source.data(), source.size()));
     pitch.Finish();
     assert(pitch.GetSemitones() == -7);

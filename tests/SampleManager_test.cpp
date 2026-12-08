@@ -85,6 +85,20 @@ void TestReassignSample()
     assert(result->path == "/sdcard/snare.wav");
 }
 
+void TestClearAll()
+{
+    SampleManager manager;
+    assert(manager.AssignSample(
+        Sample{1, "Kick", "kick.wav"}));
+    assert(manager.AssignSample(
+        Sample{16, "Loop", "loop.wav"}));
+
+    manager.ClearAll();
+
+    assert(manager.GetSample(1) == nullptr);
+    assert(manager.GetSample(16) == nullptr);
+}
+
 int main()
 {
     TestAssignSample();
@@ -92,6 +106,7 @@ int main()
     TestInvalidPad();
     TestEmptyPad();
     TestReassignSample();
+    TestClearAll();
 
     std::cout << "SampleManager: all tests passed!\n";
     return 0;

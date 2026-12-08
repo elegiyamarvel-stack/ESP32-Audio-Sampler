@@ -26,4 +26,6 @@ private:
     esp_err_t RestoreRowsToInputs();
 
     MCP23017& expander_;
+    uint16_t matrixButtons_ = 0;
+    uint8_t currentRow_ = 0;
 };

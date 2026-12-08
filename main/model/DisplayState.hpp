@@ -3,6 +3,8 @@
 #include <cstdint>
 
 #include "model/PlaybackState.hpp"
+#include "model/SystemState.hpp"
+#include "diagnostics/ErrorCode.hpp"
 
 struct DisplayState {
     uint8_t padId = 0;
@@ -13,4 +15,7 @@ struct DisplayState {
     uint8_t volumePercent = 0;
     bool muted = false;
     int8_t pitchSemitones = 0;
+    SystemState systemState = SystemState::Starting;
+    ErrorCode activeError = ErrorCode::None;
+    uint8_t activeErrorCount = 0;
 };

@@ -1,5 +1,7 @@
 #include "audio/AudioController.hpp"
 
+#include "diagnostics/SystemMonitor.hpp"
+#include "diagnostics/TaskWatchdog.hpp"
 #include <cstdio>
 #include "audio/WavReader.hpp"
 #include "esp_log.h"
@@ -16,12 +18,20 @@ AudioController::AudioController(
     PlaybackRateAudioOutput& playbackRate,
     ES8388Codec& codec,
     DisplayController& display,
+    ErrorStorage& errors,
+    SystemStatus& systemStatus,
+    SdCardManager& sdCard,
+    SettingsStorage& settings,
     QueueHandle_t commandQueue)
     : engine_(engine),
       pcmGain_(pcmGain),
       playbackRate_(playbackRate),
       codec_(codec),
       display_(display),
+      errors_(errors),
+      systemStatus_(systemStatus),
+      sdCard_(sdCard),
+      settings_(settings),
       commandQueue_(commandQueue),
       volume_(codec.GetVolume())
 {
@@ -45,6 +55,11 @@ bool AudioController::Init()
     playbackRate_.SetSemitones(
         pitch_.GetSemitones());
 
+    return LoadSamples();
+}
+
+bool AudioController::LoadSamples()
+{
     bool success = true;
     success =
         RegisterSample(
@@ -79,15 +94,64 @@ bool AudioController::RegisterSample(
     WavReader reader;
     WavInfo info{};
 
-    if (!reader.ReadHeader(sample.path, info)) {
+    const WavReadResult result =
+        reader.ReadHeaderDetailed(sample.path, info);
+
+    if (!result) {
+        ErrorCode code = ErrorCode::InvalidWav;
+        ErrorDomain domain = ErrorDomain::Audio;
+
+        if (result.error == WavReadError::OpenFailed) {
+            code = ErrorCode::SampleMissing;
+            domain = ErrorDomain::Storage;
+        } else if (
+            result.error ==
+                WavReadError::UnsupportedEncoding ||
+            result.error ==
+                WavReadError::UnsupportedChannels ||
+            result.error ==
+                WavReadError::UnsupportedSampleRate ||
+            result.error ==
+                WavReadError::UnsupportedBitsPerSample) {
+            code = ErrorCode::UnsupportedAudioFormat;
+        }
+
+        errors_.Report(
+            code,
+            domain,
+            ErrorSeverity::Warning,
+            result.nativeCode,
+            sample.padId,
+            xTaskGetTickCount());
+
         ESP_LOGW(
             TAG,
             "No valid WAV for PAD %u: %s",
             static_cast<unsigned>(sample.padId),
             sample.path.c_str());
+        return true;
+    }
+
+    // The hardware output currently accepts stereo PCM only.
+    // Keep mono parsing available to host users of WavReader,
+    // but do not register an unsupported hardware sample.
+    if (info.channels != 2) {
+        errors_.Report(
+            ErrorCode::UnsupportedAudioFormat,
+            ErrorDomain::Audio,
+            ErrorSeverity::Warning,
+            0,
+            sample.padId,
+            xTaskGetTickCount());
+        ESP_LOGW(
+            TAG,
+            "PAD %u requires stereo PCM",
+            static_cast<unsigned>(sample.padId));
+        return true;
     }
 
     if (sampleManager_.AssignSample(sample)) {
+        ClearSampleErrors(sample.padId);
         return true;
     }
 
@@ -96,6 +160,142 @@ bool AudioController::RegisterSample(
         "Cannot assign PAD %u",
         static_cast<unsigned>(sample.padId));
     return false;
+}
+
+void AudioController::ClearSampleErrors(uint8_t padId)
+{
+    errors_.Clear(ErrorCode::SampleMissing, padId);
+    errors_.Clear(ErrorCode::InvalidWav, padId);
+    errors_.Clear(
+        ErrorCode::UnsupportedAudioFormat,
+        padId);
+    errors_.Clear(ErrorCode::SdReadFailed, padId);
+    errors_.Clear(
+        ErrorCode::I2sConfigureFailed,
+        padId);
+    errors_.Clear(ErrorCode::I2sWriteFailed, padId);
+}
+
+void AudioController::ReportPlaybackError(
+    uint8_t padId)
+{
+    ErrorCode code = ErrorCode::I2sWriteFailed;
+    ErrorDomain domain = ErrorDomain::Audio;
+
+    switch (engine_.GetLastError()) {
+        case AudioEngineError::WavOpenFailed:
+            code = ErrorCode::SdReadFailed;
+            domain = ErrorDomain::Storage;
+            break;
+
+        case AudioEngineError::InvalidWav:
+            code = ErrorCode::InvalidWav;
+            break;
+
+        case AudioEngineError::FileOpenFailed:
+        case AudioEngineError::FileSeekFailed:
+        case AudioEngineError::FileReadFailed:
+            code = ErrorCode::SdReadFailed;
+            domain = ErrorDomain::Storage;
+            break;
+
+        case AudioEngineError::OutputConfigureFailed:
+            code = ErrorCode::I2sConfigureFailed;
+            domain = ErrorDomain::I2s;
+            break;
+
+        case AudioEngineError::OutputWriteFailed:
+        case AudioEngineError::InvalidState:
+            code = ErrorCode::I2sWriteFailed;
+            domain = ErrorDomain::I2s;
+            break;
+
+        case AudioEngineError::None:
+            return;
+    }
+
+    errors_.Report(
+        code,
+        domain,
+        ErrorSeverity::Recoverable,
+        engine_.GetLastNativeCode(),
+        padId,
+        xTaskGetTickCount());
+
+    if (code == ErrorCode::SdReadFailed) {
+        systemStatus_.SetState(
+            SystemState::Recovering);
+        nextStorageRetry_ = 0;
+    }
+}
+
+bool AudioController::TryRecoverStorage(
+    TickType_t now)
+{
+    if (nextStorageRetry_ != 0 &&
+        static_cast<int32_t>(
+            now - nextStorageRetry_) < 0) {
+        return false;
+    }
+
+    engine_.Stop();
+    selectedSample_ = nullptr;
+    sampleManager_.ClearAll();
+
+    if (sdCard_.IsMounted()) {
+        sdCard_.Unmount();
+    }
+
+    const esp_err_t err = sdCard_.Mount();
+
+    if (err != ESP_OK) {
+        errors_.Report(
+            ErrorCode::SdMountFailed,
+            ErrorDomain::Storage,
+            ErrorSeverity::Recoverable,
+            err,
+            0,
+            now);
+        systemStatus_.SetState(
+            SystemState::Recovering);
+        ESP_LOGW(
+            TAG,
+            "SD recovery failed; retry in %lu ms",
+            static_cast<unsigned long>(
+                storageRetryDelayMs_));
+
+        nextStorageRetry_ =
+            now +
+            pdMS_TO_TICKS(storageRetryDelayMs_);
+        storageRetryDelayMs_ =
+            storageRetryDelayMs_ >= 2500
+                ? 5000
+                : storageRetryDelayMs_ * 2;
+        return false;
+    }
+
+    errors_.Clear(ErrorCode::SdMountFailed);
+    errors_.Clear(ErrorCode::SdReadFailed);
+    storageRetryDelayMs_ = 1000;
+    nextStorageRetry_ = 0;
+
+    const bool loaded = LoadSamples();
+    RefreshSystemState();
+    ESP_LOGI(TAG, "SD storage recovered");
+    return loaded;
+}
+
+void AudioController::RefreshSystemState() const
+{
+    if (systemStatus_.GetState() ==
+            SystemState::Fatal) {
+        return;
+    }
+
+    systemStatus_.SetState(
+        errors_.GetActiveCount() == 0
+            ? SystemState::Ready
+            : SystemState::Degraded);
 }
 
 float AudioController::GainForPad(uint8_t padId)
@@ -159,10 +359,15 @@ void AudioController::HandlePlaybackCommand(
                 GainForPad(selectedSample_->padId));
 
             if (!engine_.Start(*selectedSample_)) {
+                ReportPlaybackError(
+                    selectedSample_->padId);
                 ESP_LOGE(
                     TAG,
                     "Cannot start PAD %u",
                     static_cast<unsigned>(command.padId));
+            } else {
+                ClearSampleErrors(
+                    selectedSample_->padId);
             }
             return;
         }
@@ -175,10 +380,17 @@ void AudioController::HandlePlaybackCommand(
                 }
             } else if (
                 engine_.GetState() ==
-                PlaybackState::Paused) {
+                    PlaybackState::Paused) {
+                playbackRate_.
+                    PreservePositionOnNextConfigure();
+
                 if (engine_.Resume()) {
+                    ClearSampleErrors(
+                        selectedSample_->padId);
                     ESP_LOGI(TAG, "Playback resumed");
                 } else {
+                    ReportPlaybackError(
+                        selectedSample_->padId);
                     ESP_LOGE(TAG, "Resume failed");
                 }
             } else if (!selectedSample_) {
@@ -190,7 +402,12 @@ void AudioController::HandlePlaybackCommand(
                     GainForPad(selectedSample_->padId));
 
                 if (!engine_.Restart()) {
+                    ReportPlaybackError(
+                        selectedSample_->padId);
                     ESP_LOGE(TAG, "Play failed");
+                } else {
+                    ClearSampleErrors(
+                        selectedSample_->padId);
                 }
             }
             return;
@@ -210,8 +427,12 @@ void AudioController::HandlePlaybackCommand(
                     GainForPad(selectedSample_->padId));
 
                 if (engine_.Restart()) {
+                    ClearSampleErrors(
+                        selectedSample_->padId);
                     ESP_LOGI(TAG, "Playback restarted");
                 } else {
+                    ReportPlaybackError(
+                        selectedSample_->padId);
                     ESP_LOGE(TAG, "Restart failed");
                 }
             }
@@ -239,7 +460,7 @@ void AudioController::HandleVolumeCommand(
                 volume_.GetPercent() == 0);
             ESP_LOGI(
                 TAG,
-                "VOLUME: %s (%u%% saved)",
+                "VOLUME: %s (level %u%%)",
                 volume_.IsMuted()
                     ? "MUTED"
                     : "UNMUTED",
@@ -277,6 +498,17 @@ void AudioController::HandleVolumeCommand(
             "VOLUME: %u%%",
             static_cast<unsigned>(
                 volume_.GetPercent()));
+
+        if (!settings_.RequestVolumeSave(
+                volume_.GetPercent())) {
+            errors_.Report(
+                ErrorCode::SettingsWriteFailed,
+                ErrorDomain::Application,
+                ErrorSeverity::Warning,
+                ESP_ERR_INVALID_STATE,
+                0,
+                xTaskGetTickCount());
+        }
     } else {
         ESP_LOGE(
             TAG,
@@ -322,12 +554,60 @@ void AudioController::HandlePitchCommand(
 DisplayState AudioController::BuildDisplayState() const
 {
     DisplayState state{};
+
+    const bool storageRecovering =
+        errors_.IsActive(ErrorCode::SdMountFailed) ||
+        errors_.IsActive(ErrorCode::SdReadFailed);
+
+    if (systemStatus_.GetState() !=
+            SystemState::Fatal &&
+        !storageRecovering) {
+        RefreshSystemState();
+    }
+
+    state.systemState = systemStatus_.GetState();
     state.playback = engine_.GetState();
-    state.positionMs = engine_.GetPositionMs();
-    state.durationMs = engine_.GetDurationMs();
+    const uint32_t sourcePositionMs =
+        engine_.GetPositionMs();
+    const uint32_t sourceDurationMs =
+        engine_.GetDurationMs();
+    const uint32_t outputPositionMs =
+        engine_.GetState() == PlaybackState::Stopped &&
+                sourcePositionMs == 0
+            ? 0
+            : playbackRate_.GetOutputPositionMs();
+    const float rate = playbackRate_.GetRate();
+    const uint32_t remainingSourceMs =
+        sourcePositionMs < sourceDurationMs
+            ? sourceDurationMs - sourcePositionMs
+            : 0;
+    const uint32_t remainingOutputMs =
+        rate > 0.0f
+            ? static_cast<uint32_t>(
+                  static_cast<float>(
+                      remainingSourceMs) /
+                  rate)
+            : remainingSourceMs;
+
+    state.positionMs = outputPositionMs;
+    state.durationMs =
+        outputPositionMs + remainingOutputMs;
     state.volumePercent = volume_.GetPercent();
     state.muted = volume_.IsMuted();
     state.pitchSemitones = pitch_.GetSemitones();
+
+    ErrorInfo activeError{};
+
+    if (errors_.GetMostSevere(activeError)) {
+        state.activeError = activeError.code;
+    }
+
+    const size_t activeErrorCount =
+        errors_.GetActiveCount();
+    state.activeErrorCount = static_cast<uint8_t>(
+        activeErrorCount > 255U
+            ? 255U
+            : activeErrorCount);
 
     if (selectedSample_) {
         state.padId = selectedSample_->padId;
@@ -348,20 +628,46 @@ void AudioController::PublishDisplay()
 
 void AudioController::Run()
 {
+    const bool watchdogRegistered =
+        TaskWatchdog::RegisterCurrent(
+            errors_,
+            SystemMonitor::AudioTask);
+
     PublishDisplay();
 
     while (true) {
+        if (watchdogRegistered) {
+            TaskWatchdog::Reset();
+        }
+
         AudioCommand command{};
+        const bool storageRecovering =
+            errors_.IsActive(
+                ErrorCode::SdMountFailed) ||
+            errors_.IsActive(
+                ErrorCode::SdReadFailed);
         const TickType_t wait =
             engine_.GetState() == PlaybackState::Playing
                 ? 0
-                : portMAX_DELAY;
+                : storageRecovering
+                    ? pdMS_TO_TICKS(1000)
+                    : pdMS_TO_TICKS(1000);
 
         if (xQueueReceive(
                 commandQueue_,
                 &command,
                 wait) == pdTRUE) {
             ProcessCommand(command);
+            continue;
+        }
+
+        if (engine_.GetState() !=
+                PlaybackState::Playing) {
+            if (storageRecovering) {
+                TryRecoverStorage(
+                    xTaskGetTickCount());
+                PublishDisplay();
+            }
             continue;
         }
 
@@ -373,6 +679,10 @@ void AudioController::Run()
             PublishDisplay();
         } else if (
             result == PlaybackStepResult::Error) {
+            if (selectedSample_) {
+                ReportPlaybackError(
+                    selectedSample_->padId);
+            }
             ESP_LOGE(TAG, "Playback failed");
             PublishDisplay();
         }

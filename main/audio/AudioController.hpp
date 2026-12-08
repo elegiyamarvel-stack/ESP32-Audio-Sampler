@@ -3,6 +3,10 @@
 #include "audio/AudioEngine.hpp"
 #include "audio/PcmGainAudioOutput.hpp"
 #include "display/DisplayController.hpp"
+#include "diagnostics/ErrorStorage.hpp"
+#include "diagnostics/SystemStatus.hpp"
+#include "drivers/SdCardManager.hpp"
+#include "drivers/SettingsStorage.hpp"
 #include "audio/ES8388Codec.hpp"
 #include "audio/PitchControl.hpp"
 #include "audio/PlaybackRateAudioOutput.hpp"
@@ -22,6 +26,10 @@ public:
         PlaybackRateAudioOutput& playbackRate,
         ES8388Codec& codec,
         DisplayController& display,
+        ErrorStorage& errors,
+        SystemStatus& systemStatus,
+        SdCardManager& sdCard,
+        SettingsStorage& settings,
         QueueHandle_t commandQueue);
 
     bool Init();
@@ -34,6 +42,9 @@ private:
         uint8_t padId,
         const char* name,
         const char* path);
+    bool LoadSamples();
+    bool TryRecoverStorage(TickType_t now);
+    void RefreshSystemState() const;
     void ProcessCommand(const AudioCommand& command);
     void HandlePlaybackCommand(
         const AudioCommand& command);
@@ -43,12 +54,18 @@ private:
         const AudioCommand& command);
     DisplayState BuildDisplayState() const;
     void PublishDisplay();
+    void ReportPlaybackError(uint8_t padId);
+    void ClearSampleErrors(uint8_t padId);
 
     AudioEngine& engine_;
     PcmGainAudioOutput& pcmGain_;
     PlaybackRateAudioOutput& playbackRate_;
     ES8388Codec& codec_;
     DisplayController& display_;
+    ErrorStorage& errors_;
+    SystemStatus& systemStatus_;
+    SdCardManager& sdCard_;
+    SettingsStorage& settings_;
     QueueHandle_t commandQueue_;
 
     SampleManager sampleManager_;
@@ -56,4 +73,6 @@ private:
     VolumeControl volume_;
     PitchControl pitch_;
     TickType_t lastDisplayPublish_ = 0;
+    TickType_t nextStorageRetry_ = 0;
+    uint32_t storageRetryDelayMs_ = 1000;
 };

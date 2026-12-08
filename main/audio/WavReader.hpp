@@ -11,7 +11,35 @@ struct WavInfo {
     uint32_t dataOffset = 0;
 };
 
+enum class WavReadError : uint8_t {
+    None,
+    OpenFailed,
+    InvalidContainer,
+    IoError,
+    MissingFormat,
+    MissingData,
+    UnsupportedEncoding,
+    UnsupportedChannels,
+    UnsupportedSampleRate,
+    UnsupportedBitsPerSample,
+    InvalidBlockAlign,
+    InvalidDataSize,
+    OffsetOutOfRange
+};
+
+struct WavReadResult {
+    WavReadError error = WavReadError::None;
+    int nativeCode = 0;
+
+    explicit operator bool() const {
+        return error == WavReadError::None;
+    }
+};
+
 class WavReader {
 public:
     bool ReadHeader(const std::string& path, WavInfo& info) const;
+    WavReadResult ReadHeaderDetailed(
+        const std::string& path,
+        WavInfo& info) const;
 };

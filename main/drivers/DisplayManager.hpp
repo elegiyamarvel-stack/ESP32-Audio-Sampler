@@ -50,5 +50,7 @@ private:
     SemaphoreHandle_t i2cMutex_ = nullptr;
 
     std::array<uint8_t, 1024> framebuffer_{};
+    std::array<uint8_t, 1024> sentFramebuffer_{};
+    bool hasSentFramebuffer_ = false;
     bool ready_ = false;
 };

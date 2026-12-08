@@ -19,6 +19,18 @@ enum class PlaybackStepResult {
     Error
 };
 
+enum class AudioEngineError : uint8_t {
+    None,
+    WavOpenFailed,
+    InvalidWav,
+    FileOpenFailed,
+    FileSeekFailed,
+    FileReadFailed,
+    OutputConfigureFailed,
+    OutputWriteFailed,
+    InvalidState
+};
+
 class AudioEngine {
 public:
     explicit AudioEngine(IAudioOutput& output);
@@ -39,6 +51,8 @@ public:
     bool Restart();
 
     PlaybackState GetState() const;
+    AudioEngineError GetLastError() const;
+    int GetLastNativeCode() const;
 
     uint32_t GetPositionBytes() const;
     uint32_t GetDurationBytes() const;
@@ -50,7 +64,12 @@ private:
 
     void CloseFile();
     void StopInternal(bool resetPosition);
-    PlaybackStepResult FailPlayback();
+    PlaybackStepResult FailPlayback(
+        AudioEngineError error,
+        int nativeCode = 0);
+    void SetError(
+        AudioEngineError error,
+        int nativeCode = 0);
     uint32_t BytesToMs(uint32_t bytes) const;
 
     IAudioOutput& output_;
@@ -63,6 +82,9 @@ private:
 
     uint32_t positionBytes_ = 0;
     PlaybackState state_ = PlaybackState::Stopped;
+    AudioEngineError lastError_ =
+        AudioEngineError::None;
+    int lastNativeCode_ = 0;
     bool hasSelectedSample_ = false;
 
     std::atomic<bool> stopRequested_{false};

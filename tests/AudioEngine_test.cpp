@@ -18,13 +18,19 @@ public:
     int stopCalls = 0;
     bool configured = false;
     bool stopped = false;
+    bool failConfigure = false;
     bool failWrite = false;
 
     bool Configure(const WavInfo& info) override
     {
         format = info;
-        configured = true;
         ++configureCalls;
+
+        if (failConfigure) {
+            return false;
+        }
+
+        configured = true;
         return true;
     }
 
@@ -138,6 +144,8 @@ static void TestMissingFile()
 
     assert(!engine.Play(sample));
     assert(!output.configured);
+    assert(engine.GetLastError() ==
+        AudioEngineError::WavOpenFailed);
 }
 
 static void TestOutputFailure()
@@ -153,6 +161,27 @@ static void TestOutputFailure()
 
     assert(!engine.Play(sample));
     assert(output.stopped);
+    assert(engine.GetLastError() ==
+        AudioEngineError::OutputWriteFailed);
+
+    std::remove(path);
+}
+
+static void TestOutputConfigureFailure()
+{
+    const char* path =
+        "audio_engine_configure_failure.wav";
+    CreateWav(path);
+
+    TestAudioOutput output;
+    output.failConfigure = true;
+
+    AudioEngine engine(output);
+    Sample sample{1, "Kick", path};
+
+    assert(!engine.Start(sample));
+    assert(engine.GetLastError() ==
+        AudioEngineError::OutputConfigureFailed);
 
     std::remove(path);
 }
@@ -330,6 +359,8 @@ static void TestReadFailure()
     assert(engine.ProcessBlock() ==
            PlaybackStepResult::Error);
     assert(engine.GetState() == PlaybackState::Stopped);
+    assert(engine.GetLastError() ==
+        AudioEngineError::FileReadFailed);
 
     std::remove(path);
 }
@@ -390,6 +421,7 @@ int main()
     TestPlayback();
     TestMissingFile();
     TestOutputFailure();
+    TestOutputConfigureFailure();
     TestPauseResume();
     TestStopFromPlaying();
     TestStopFromPaused();

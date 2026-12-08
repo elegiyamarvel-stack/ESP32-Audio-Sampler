@@ -1,7 +1,10 @@
 #include "audio/WavReader.hpp"
 
+#include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 namespace {
 
@@ -45,17 +48,36 @@ bool WavReader::ReadHeader(
     WavInfo& info
 ) const
 {
+    return static_cast<bool>(
+        ReadHeaderDetailed(path, info));
+}
+
+WavReadResult WavReader::ReadHeaderDetailed(
+    const std::string& path,
+    WavInfo& info) const
+{
     info = {};
 
     FILE* file = fopen(path.c_str(), "rb");
 
     if (!file) {
-        return false;
+        return {
+            WavReadError::OpenFailed,
+            errno
+        };
     }
 
-    bool valid = false;
+    WavReadResult result{
+        WavReadError::InvalidContainer,
+        0
+    };
     char id[4];
     uint32_t riffSize = 0;
+    bool hasFormat = false;
+    bool hasData = false;
+    uint16_t audioFormat = 0;
+    uint32_t byteRate = 0;
+    uint16_t blockAlign = 0;
 
     do {
         if (fread(id, 1, 4, file) != 4 ||
@@ -66,9 +88,7 @@ bool WavReader::ReadHeader(
             break;
         }
 
-        bool hasFormat = false;
-        bool hasData = false;
-        uint16_t audioFormat = 0;
+        result.error = WavReadError::IoError;
 
         while (true) {
             if (fread(id, 1, 4, file) != 4) {
@@ -95,9 +115,6 @@ bool WavReader::ReadHeader(
                     break;
                 }
 
-                uint32_t byteRate = 0;
-                uint16_t blockAlign = 0;
-
                 if (!ReadU32(file, byteRate) ||
                     !ReadU16(file, blockAlign) ||
                     !ReadU16(file, info.bitsPerSample)) {
@@ -108,6 +125,14 @@ bool WavReader::ReadHeader(
             }
 
             if (memcmp(id, "data", 4) == 0) {
+                if (static_cast<unsigned long>(
+                        chunkStart) >
+                    std::numeric_limits<uint32_t>::max()) {
+                    result.error =
+                        WavReadError::OffsetOutOfRange;
+                    break;
+                }
+
                 info.dataOffset =
                     static_cast<uint32_t>(chunkStart);
                 info.dataSize = chunkSize;
@@ -115,29 +140,98 @@ bool WavReader::ReadHeader(
             }
 
             if (hasFormat && hasData) {
-                valid = true;
                 break;
             }
 
             // WAV chunks are aligned to two bytes.
-            long next = chunkStart + chunkSize +
-                        (chunkSize & 1U);
+            const uint32_t padding =
+                chunkSize & 1U;
+
+            const uint64_t nextOffset =
+                static_cast<uint64_t>(chunkStart) +
+                chunkSize +
+                padding;
+
+            if (nextOffset >
+                static_cast<uint64_t>(LONG_MAX)) {
+                result.error =
+                    WavReadError::OffsetOutOfRange;
+                break;
+            }
+
+            const long next =
+                static_cast<long>(nextOffset);
 
             if (fseek(file, next, SEEK_SET) != 0) {
                 break;
             }
         }
 
-        valid = valid &&
-                audioFormat == 1 &&
-                (info.channels == 1 || info.channels == 2) &&
-                (info.sampleRate == 44100 ||
-                 info.sampleRate == 48000) &&
-                info.bitsPerSample == 16 &&
-                info.dataSize > 0;
+        if (result.error ==
+            WavReadError::OffsetOutOfRange) {
+            break;
+        }
+
+        if (!hasFormat) {
+            result.error = WavReadError::MissingFormat;
+            break;
+        }
+
+        if (!hasData) {
+            result.error = WavReadError::MissingData;
+            break;
+        }
+
+        if (audioFormat != 1) {
+            result.error =
+                WavReadError::UnsupportedEncoding;
+            break;
+        }
+
+        if (info.channels != 1 &&
+            info.channels != 2) {
+            result.error =
+                WavReadError::UnsupportedChannels;
+            break;
+        }
+
+        if (info.sampleRate != 44100 &&
+            info.sampleRate != 48000) {
+            result.error =
+                WavReadError::UnsupportedSampleRate;
+            break;
+        }
+
+        if (info.bitsPerSample != 16) {
+            result.error =
+                WavReadError::UnsupportedBitsPerSample;
+            break;
+        }
+
+        const uint32_t expectedBlockAlign =
+            static_cast<uint32_t>(info.channels) *
+            (info.bitsPerSample / 8U);
+
+        if (expectedBlockAlign == 0 ||
+            blockAlign != expectedBlockAlign ||
+            byteRate !=
+                info.sampleRate * expectedBlockAlign) {
+            result.error =
+                WavReadError::InvalidBlockAlign;
+            break;
+        }
+
+        if (info.dataSize == 0 ||
+            info.dataSize % blockAlign != 0) {
+            result.error =
+                WavReadError::InvalidDataSize;
+            break;
+        }
+
+        result = {};
 
     } while (false);
 
     fclose(file);
-    return valid;
+    return result;
 }

@@ -4,7 +4,7 @@
 
 class VolumeControl {
 public:
-    explicit VolumeControl(uint8_t initialPercent = 95);
+    explicit VolumeControl(uint8_t initialPercent = 50);
 
     bool Increase(uint8_t step = 5);
     bool Decrease(uint8_t step = 5);
@@ -14,6 +14,6 @@ public:
     bool IsMuted() const;
 
 private:
-    uint8_t percent_ = 95;
+    uint8_t percent_ = 50;
     bool muted_ = false;
 };
